@@ -2,6 +2,7 @@
 #include "Directory.hpp"
 #include "Session.hpp"
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/bind_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
@@ -24,6 +25,7 @@
 #include <boost/beast/http/verb.hpp>
 #include <boost/beast/http/write.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
+#include <algorithm>
 #include <charconv>
 #include <csignal>
 #include <filesystem>
@@ -47,7 +49,7 @@ struct Server
     }
     Directory directory;
     net::steady_timer sweep_timer;
-    std::string address = "127.0.0.1", node = "node-a", page;
+    std::string address = "127.0.0.1", node = "node-a", public_host, page;
     unsigned short port = 8080;
     std::shared_ptr<int> connections = std::make_shared<int>(0);
 
@@ -59,8 +61,10 @@ struct Server
             {
                 if (!ec)
                 {
-                    directory.sweep();
-                    sweep();
+                    directory.async_control(
+                        [this] { directory.sweep(); return true; },
+                        net::bind_executor(sweep_timer.get_executor(), [this](bool) { sweep(); })
+                    );
                 }
             }
         );
@@ -73,7 +77,8 @@ struct Server
         return (origin.empty() || origin == "http://" + host) &&
                (host == address + suffix ||
                 host == "localhost" + suffix ||
-                host == "127.0.0.1" + suffix);
+                host == "127.0.0.1" + suffix ||
+                (!public_host.empty() && host == public_host));
     }
 
     net::awaitable<void>
@@ -107,7 +112,7 @@ struct Server
             res.result(http::status::forbidden);
             data = failure({}, "forbidden");
         }
-        else if (path == "/ws" && beast::websocket::is_upgrade(req))
+        else if (path == directory.websocket_path(node) && beast::websocket::is_upgrade(req))
         {
             upgrade(
                 stream.release_socket(),
@@ -131,40 +136,51 @@ struct Server
                 {"status", "ok"},
                 {"node_id", node},
                 {"boot_id", directory.boot},
-                {"draining", false}};
+                {"draining", directory.draining()}};
         }
         else if (path == "/identity" && req.method() == http::verb::post)
         {
-            data = directory.identity();
+            data = co_await directory.async_control(
+                [this] { return directory.identity(); }, net::use_awaitable
+            );
             if (data.contains("op"))
-                res.result(http::status::too_many_requests);
+                res.result(field(data, "code") == "busy" ? http::status::too_many_requests
+                                                           : http::status::service_unavailable);
         }
         else if (path == "/route" && req.method() == http::verb::post)
         {
             const std::string authorization(
                 req[http::field::authorization]
             );
-            const auto actor = authorization.starts_with("Bearer ")
-                                   ? directory.authenticate(
-                                         authorization.substr(7)
-                                     )
-                                   : "";
             auto msg = Json::parse(req.body(), nullptr, false);
-            if (actor.empty())
-            {
-                res.result(http::status::unauthorized);
-                data = failure({}, "unauthorized");
-            }
-            else if (!msg.is_object())
+            if (!msg.is_object())
             {
                 res.result(http::status::bad_request);
                 data = failure({}, "bad_message");
             }
             else
             {
-                data = directory.route(actor, msg);
+                data = co_await directory.async_control(
+                    [this, &authorization, &msg]
+                    {
+                        std::string error = "unauthorized";
+                        auto actor = authorization.starts_with("Bearer ")
+                                         ? directory.authenticate(authorization.substr(7), error)
+                                         : "";
+                        return actor.empty() ? failure(msg, std::move(error))
+                                             : directory.route(actor, msg);
+                    }, net::use_awaitable
+                );
                 if (data.contains("op"))
-                    res.result(http::status::bad_request);
+                {
+                    const auto code = field(data, "code");
+                    if (code == "no_node" || code == "directory_unavailable")
+                        res.result(http::status::service_unavailable);
+                    else if (code == "unauthorized")
+                        res.result(http::status::unauthorized);
+                    else
+                        res.result(http::status::bad_request);
+                }
             }
         }
         else if (path == "/health" || path == "/healthz" || path == "/identity" || path == "/route")
@@ -221,6 +237,7 @@ int main(int argc, char** argv)
     {
         net::io_context io;
         gp::Server server(io);
+        unsigned short redis_port = 0;
         for (int i = 1; i < argc; i += 2)
         {
             if (i + 1 == argc)
@@ -230,21 +247,28 @@ int main(int argc, char** argv)
                 server.address = value;
             else if (key == "--node-id" && !value.empty())
                 server.node = value;
-            else if (key == "--port")
+            else if (key == "--public-host" && !value.empty())
+                server.public_host = value;
+            else if (key == "--port" || key == "--redis-port")
             {
+                auto& port = key == "--port" ? server.port : redis_port;
                 auto end = value.data() + value.size();
                 auto parsed = std::from_chars(
                     value.data(),
                     end,
-                    server.port
+                    port
                 );
-                if (parsed.ec != std::errc{} || parsed.ptr != end ||
-                    server.port == 0)
+                if (parsed.ec != std::errc{} || parsed.ptr != end || port == 0)
                     throw std::invalid_argument("invalid port");
             }
             else
                 throw std::invalid_argument("unknown option: " + key);
         }
+        if (server.node.size() > 32 ||
+            !std::all_of(server.node.begin(), server.node.end(), [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+            }))
+            throw std::invalid_argument("invalid node ID");
         auto root = std::filesystem::canonical("/proc/self/exe")
                         .parent_path();
         std::ifstream input(root / "index.html");
@@ -257,6 +281,16 @@ int main(int argc, char** argv)
             io,
             {net::ip::make_address_v4(server.address), server.port}
         );
+        if (redis_port)
+            server.directory.enable_redis(redis_port, server.node);
+        net::signal_set drain(io, SIGUSR1);
+        drain.async_wait([&server](auto error, int) {
+            if (!error)
+                server.directory.async_control(
+                    [&server] { server.directory.drain(); return true; },
+                    net::bind_executor(server.sweep_timer.get_executor(), [](bool) {})
+                );
+        });
         net::signal_set signals(io, SIGINT, SIGTERM);
         signals.async_wait([&io](auto, int) { io.stop(); });
         server.sweep();

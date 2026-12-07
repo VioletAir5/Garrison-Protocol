@@ -1,6 +1,6 @@
 # Garrison Protocol · RoomService
 
-单进程、内存版双人房间。两个玩家各有私有计数器，共享一个回合号。观众可以看回合和本房聊天。`master` 保留 HTTP 起点与设计，`codex` 包含可运行的演示。
+单进程、内存版双人房间。两个玩家各有私有计数器，共享一个回合号。观众可以看回合和本房聊天。`master` 保留 HTTP 起点与设计，`codex` 包含可运行的单实例和双实例演示。
 
 [模块与状态所有权](docs/modules.md) · [演化路径与验收](docs/evolution.md) · [浏览器客户端](web/index.html) · [真实协议用例](tests/ws_flow.py)
 
@@ -38,6 +38,26 @@ python3 tests/lifecycle.py ./build/room_service 18474
 
 慢读实验通过缩小观众接收缓冲并停止消费触发背压，是否触发受主机 TCP 缓冲参数影响。它检查服务端溢出日志与两房进度，不提供吞吐或延迟保证。
 
+## 双实例演示
+
+此模式需要 WSL 本机的 Redis、hiredis 开发库和 Nginx。安装 hiredis 后重新运行 CMake，未检测到 hiredis 的构建仍可直接运行单实例。下列命令从仓库根目录在四个终端中分别运行，端口需空闲。
+
+```bash
+redis-server --bind 127.0.0.1 --port 16379 --save '' --appendonly no
+./build/room_service --node-id node-a --port 18081 --redis-port 16379 --public-host 127.0.0.1:18080
+./build/room_service --node-id node-b --port 18082 --redis-port 16379 --public-host 127.0.0.1:18080
+nginx -p "$PWD/build/" -c "$PWD/deploy/nginx.conf" -g 'daemon off;'
+```
+
+在浏览器打开 <http://127.0.0.1:18080/>。HTTP 入口对两节点共用，同房的 WebSocket 路径固定为 `/ws/node-a` 或 `/ws/node-b`。给 A 的进程发送 `SIGUSR1` 后，`/healthz` 的 `draining` 变为 `true`，新预留转给 B。关闭 A 会使它所有房间在 5 秒节点租约失效后不可定位。可以用以下命令独立复现，先停止上面手动运行的四个进程。
+
+```bash
+python3 tests/cluster.py ./build/room_service
+# 若 Nginx 未加入 PATH，可追加 Nginx 可执行文件的绝对路径。
+```
+
+脚本验证真实 Redis、Nginx 和两个 C++ 进程，覆盖跨节点创建重试、错投拒绝、摘除、崩溃、同 ID 重启和 Redis 短暂失联。Redis 只使用本机独立演示实例。
+
 ## 使用边界
 
-仅供本机演示。凭证是有效期两小时的随机值，持有者可以接管对应席位。请勿暴露到公网。重启后身份、房间、命令回执和聊天全部失效。尚未实现正式账号、双节点目录、摘除、持久化、故障迁移或具体卫戍玩法。
+仅供本机演示。凭证是有效期两小时的随机值，持有者可以接管对应席位。请勿暴露到公网。单实例重启后身份和房间都失效。双实例下 Redis 内的演示身份按两小时 TTL 保留，所属进程退出会失去房间、回执和聊天。Redis 使用单实例，清空目录后需要重新启动两个 RoomService。HTTP 代理可能在节点退出后短暂遇到连接错误。正式账号、持久化、故障迁移和具体卫戍玩法仍在后续阶段。

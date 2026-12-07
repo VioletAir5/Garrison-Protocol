@@ -35,7 +35,7 @@ class Client:
     def attach(self, intent, *, ping_interval=20, **target):
         args = dict(target)
         if intent == "create":
-            args["command_id"] = uid()
+            args.setdefault("command_id", uid())
         route = self.post("/route", dict(intent=intent, request_id=uid(), **args))
         if intent == "create":
             retry = self.post("/route", dict(intent=intent, request_id=uid(), **args))

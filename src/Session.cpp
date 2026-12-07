@@ -1,6 +1,9 @@
 #include "Session.hpp"
 #include "Outbox.hpp"
+#include <optional>
+#include <vector>
 #include <boost/asio/steady_timer.hpp>
+#include <boost/asio/bind_executor.hpp>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -177,19 +180,83 @@ class Session : public std::enable_shared_from_this<Session>
         {
             if (op != "auth")
                 return reject(msg, "auth_required");
-            actor_ = directory_.authenticate(field(msg, "credential")
+            auto credential = field(msg, "credential");
+            directory_.async_control(
+                [self = shared_from_this(), credential = std::move(credential)]
+                {
+                    std::string error = "unauthorized";
+                    auto actor = self->directory_.authenticate(credential, error);
+                    return std::pair{std::move(actor), std::move(error)};
+                },
+                net::bind_executor(executor_,
+                    [self = shared_from_this(), msg = std::move(msg)](auto result)
+                    {
+                        if (self->stopped_)
+                            return;
+                        auto [actor, error] = std::move(result);
+                        if (actor.empty())
+                        {
+                            self->send(failure(msg, std::move(error)));
+                            return self->read();
+                        }
+                        self->actor_ = std::move(actor);
+                        self->auth_timer_.cancel();
+                        self->send({
+                            {"op", "ok"}, {"request_id", field(msg, "request_id")},
+                            {"actor", self->actor_}
+                        });
+                        self->read();
+                    }
+                )
             );
-            if (actor_.empty())
-                return reject(msg, "unauthorized");
-            auth_timer_.cancel();
-            send(
-                {{"op", "ok"}, {"request_id", rid}, {"actor", actor_}}
-            );
-            return read();
+            return;
         }
-        auto slot = slot_ ? slot_ : directory_.lookup(actor_, msg);
-        if (!slot)
-            return reject(msg, "room_gone");
+        if (slot_)
+            return dispatch(slot_, std::move(msg));
+        auto request = std::make_shared<Json>(std::move(msg));
+        directory_.async_control(
+            [self = shared_from_this(), actor = actor_, request]
+            {
+                std::string error = "room_gone";
+                auto slot = self->directory_.lookup(actor, *request, error);
+                return std::pair{std::move(slot), std::move(error)};
+            },
+            net::bind_executor(executor_,
+                [self = shared_from_this(), request](auto result)
+                {
+                    if (self->stopped_)
+                        return;
+                    auto [slot, error] = std::move(result);
+                    if (!slot)
+                    {
+                        self->send(failure(*request, std::move(error)));
+                        return self->read();
+                    }
+                    self->dispatch(std::move(slot), std::move(*request));
+                }
+            )
+        );
+    }
+
+    void finish(const std::shared_ptr<Slot>& slot, Room::Epoch epoch)
+    {
+        if (slot->room.closed())
+            slot->state = Slot::retired;
+        net::post(executor_,
+            [self = shared_from_this(), slot, epoch]
+            {
+                self->slot_ = epoch ? slot : nullptr;
+                self->epoch_ = epoch;
+                if (self->stopped_)
+                    self->detach();
+                else
+                    self->read();
+            }
+        );
+    }
+
+    void dispatch(std::shared_ptr<Slot> slot, Json msg)
+    {
         // One outstanding input per socket. Only the room strand
         // touches Room.
         net::post(
@@ -200,6 +267,11 @@ class Session : public std::enable_shared_from_this<Session>
              epoch = epoch_,
              msg = std::move(msg)]() mutable
             {
+                if (!epoch && slot->state == Slot::publishing && field(msg, "op") == "create")
+                {
+                    self->send(failure(msg, "not_ready"));
+                    return self->finish(slot, 0);
+                }
                 if (epoch)
                 {
                     if (!slot->room.apply(actor, epoch, msg))
@@ -207,32 +279,58 @@ class Session : public std::enable_shared_from_this<Session>
                 }
                 else
                 {
-                    epoch = slot->room.attach(
-                        actor,
-                        msg,
-                        [weak = self->weak_from_this()](Json outgoing)
-                        {
-                            if (auto session = weak.lock())
-                                session->send(std::move(outgoing));
-                        }
-                    );
-                    if (epoch && slot->state == Slot::activating)
-                        slot->state = Slot::live;
-                }
-                if (slot->room.closed())
-                    slot->state = Slot::retired;
-                net::post(
-                    self->executor_,
-                    [self, slot, epoch]
+                    const bool activating = slot->state == Slot::activating;
+                    // Hold the initial receipt and snapshot until the new room
+                    // can be discovered through the shared directory.
+                    auto pending = std::make_shared<std::optional<std::vector<Json>>>();
+                    if (activating)
+                        pending->emplace();
+                    auto deliver = [weak = self->weak_from_this(), pending](Json outgoing)
                     {
-                        self->slot_ = epoch ? slot : nullptr;
-                        self->epoch_ = epoch;
-                        if (self->stopped_)
-                            self->detach();
-                        else
-                            self->read();
+                        if (*pending)
+                            (*pending)->push_back(std::move(outgoing));
+                        else if (auto session = weak.lock())
+                            session->send(std::move(outgoing));
+                    };
+                    epoch = slot->room.attach(actor, msg, deliver);
+                    if (activating && epoch)
+                    {
+                        slot->state = Slot::publishing;
+                        self->directory_.async_control(
+                            [self, slot] { return self->directory_.publish(*slot); },
+                            net::bind_executor(slot->strand,
+                                [self, slot, actor, epoch, pending, deliver,
+                                 msg = std::move(msg)](std::string error) mutable
+                                {
+                                    auto frames = std::move(pending->value());
+                                    pending->reset();
+                                    if (error.empty())
+                                    {
+                                        slot->state = Slot::live;
+                                        for (auto& frame : frames)
+                                            deliver(std::move(frame));
+                                    }
+                                    else
+                                    {
+                                        slot->state = Slot::activating;
+                                        slot->room.detach(actor, epoch);
+                                        epoch = 0;
+                                        deliver(failure(msg, std::move(error)));
+                                    }
+                                    self->finish(slot, epoch);
+                                }
+                            )
+                        );
+                        return;
                     }
-                );
+                    if (activating)
+                    {
+                        for (auto& frame : pending->value())
+                            self->send(std::move(frame));
+                        pending->reset();
+                    }
+                }
+                self->finish(slot, epoch);
             }
         );
     }

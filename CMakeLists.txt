@@ -32,3 +32,13 @@ if(BUILD_TESTING)
 endif()
 
 configure_file(web/index.html index.html COPYONLY)
+
+target_sources(room_service PRIVATE src/RedisDirectory.cpp)
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(HIREDIS QUIET IMPORTED_TARGET hiredis)
+    if(HIREDIS_FOUND)
+        target_link_libraries(room_service PRIVATE PkgConfig::HIREDIS)
+        target_compile_definitions(room_service PRIVATE GP_HAVE_HIREDIS)
+    endif()
+endif()

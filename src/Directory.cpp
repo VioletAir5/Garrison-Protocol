@@ -38,7 +38,8 @@ Json failure(const Json& msg, std::string code)
         {"op", "error"},
         {"request_id", field(msg, "request_id")},
         {"code", code},
-        {"retryable", code == "busy" || code == "not_ready"}};
+        {"retryable", code == "busy" || code == "not_ready" ||
+                      code == "directory_unavailable" || code == "no_node"}};
 }
 
 Slot::Slot(net::io_context& io, std::string creator, std::string cid)
@@ -53,14 +54,81 @@ Slot::Slot(net::io_context& io, std::string creator, std::string cid)
 {
 }
 
+Slot::Slot(net::io_context& io, const Json& reservation)
+    : strand(net::make_strand(io))
+    , id(field(reservation, "id"))
+    , code(field(reservation, "code"))
+    , owner(field(reservation, "actor"))
+    , command(field(reservation, "command"))
+    , ticket(field(reservation, "ticket"))
+    , room(id, code)
+    , state(activating)
+    , deadline(Clock::time_point::max())
+{
+}
+
 Directory::Directory(net::io_context& io)
     : boot(random_id())
     , io_(io)
 {
 }
 
+void Directory::enable_redis(unsigned short port, const std::string& node)
+{
+    redis_ = std::make_unique<RedisDirectory>(port, node, boot);
+    auto response = redis_->call("register");
+    if (response.contains("error"))
+        throw std::runtime_error(field(response, "error"));
+}
+
+std::string Directory::websocket_path(const std::string& node) const
+{
+    return redis_ ? "/ws/" + node : "/ws";
+}
+
+void Directory::drain()
+{
+    draining_ = true;
+    sync_directory();
+}
+
+std::string Directory::publish(const Slot& slot) const
+{
+    return redis_ ? field(redis_->call("publish", {{"id", slot.id}}), "error")
+                  : "";
+}
+
+void Directory::sync_directory()
+{
+    if (!redis_)
+        return;
+    // A slow directory must never hold the mutex used for local room lookup.
+    std::lock_guard heartbeat_guard(heartbeat_lock_);
+    Json live = Json::array(), retired = Json::array();
+    {
+        std::lock_guard guard(lock_);
+        for (const auto& [id, slot] : slots_)
+        {
+            if (slot->state == Slot::live)
+                live.push_back(id);
+            else if (slot->state == Slot::retired)
+                retired.push_back(id);
+        }
+    }
+    redis_->call("sync", {
+        {"draining", draining_.load()}, {"live", live}, {"retired", retired}
+    });
+}
+
 Json Directory::identity()
 {
+    if (redis_)
+    {
+        auto response = redis_->call("identity", {
+            {"actor", random_id()}, {"token", random_id(32)}
+        });
+        return response.contains("error") ? failure({}, field(response, "error")) : response;
+    }
     std::lock_guard guard(lock_);
     if (identities_.size() >= 4096)
         return failure({}, "busy");
@@ -70,8 +138,17 @@ Json Directory::identity()
     return {{"actor", actor}, {"credential", token}};
 }
 
-std::string Directory::authenticate(const std::string& token)
+std::string Directory::authenticate(const std::string& token, std::string& error)
 {
+    if (token.size() != 64)
+        return {};
+    if (redis_)
+    {
+        auto response = redis_->call("auth", {{"token", token}});
+        if (response.contains("error"))
+            error = field(response, "error");
+        return field(response, "actor");
+    }
     std::lock_guard guard(lock_);
     auto it = identities_.find(token);
     if (it == identities_.end() || it->second.expiry <= Clock::now())
@@ -86,6 +163,28 @@ Json Directory::route(const std::string& actor, const Json& msg)
     const auto rid = field(msg, "request_id");
     if (rid.empty() || rid.size() > 128)
         return failure(msg, "bad_message");
+    if (redis_)
+    {
+        Json query = {
+            {"intent", intent}, {"actor", actor}, {"command", cid},
+            {"code", field(msg, "code")}, {"room_id", field(msg, "room_id")}
+        };
+        if (intent == "create")
+        {
+            if (cid.empty() || cid.size() > 128)
+                return failure(msg, "bad_message");
+            query["id"] = random_id();
+            query["code"] = random_id(3);
+            query["ticket"] = random_id();
+        }
+        else if (intent != "resume" && intent != "join" && intent != "watch")
+            return failure(msg, "bad_message");
+        auto response = redis_->call("route", query);
+        if (response.contains("error"))
+            return failure(msg, field(response, "error"));
+        response["request_id"] = rid;
+        return response;
+    }
     std::lock_guard guard(lock_);
     std::shared_ptr<Slot> slot;
     if (intent == "create")
@@ -97,6 +196,8 @@ Json Directory::route(const std::string& actor, const Json& msg)
                 slot = s;
         if (!slot)
         {
+            if (draining_)
+                return failure(msg, "no_node");
             if (slots_.size() >= 256 ||
                 std::count_if(
                     slots_.begin(),
@@ -151,8 +252,39 @@ Json Directory::route(const std::string& actor, const Json& msg)
 }
 
 std::shared_ptr<Slot>
-Directory::lookup(const std::string& actor, const Json& msg)
+Directory::lookup(const std::string& actor, const Json& msg, std::string& error)
 {
+    if (redis_)
+    {
+        const auto operation = field(msg, "op");
+        if (operation == "leave")
+        {
+            // A lost leave acknowledgement can be retried on its old local slot.
+            std::lock_guard guard(lock_);
+            auto it = slots_.find(field(msg, "room_id"));
+            if (it != slots_.end())
+                return it->second;
+        }
+        auto result = redis_->call("lookup", {
+            {"op", operation}, {"actor", actor},
+            {"command", field(msg, "command_id")},
+            {"reservation", field(msg, "reservation")}, {"room_id", field(msg, "room_id")}
+        });
+        error = field(result, "error");
+        if (!error.empty())
+            return {};
+        error = "room_gone";
+        auto id = field(result, "id");
+        std::lock_guard guard(lock_);
+        auto it = slots_.find(id);
+        if (it != slots_.end())
+            return it->second->state == Slot::retired ? nullptr : it->second;
+        if (operation != "create" || field(result, "state") != "reserved")
+            return {};
+        auto slot = std::make_shared<Slot>(io_, result);
+        slots_.emplace(id, slot);
+        return slot;
+    }
     std::lock_guard guard(lock_);
     if (field(msg, "op") == "create")
     {
@@ -189,6 +321,7 @@ Directory::lookup(const std::string& actor, const Json& msg)
 
 void Directory::sweep()
 {
+    sync_directory();
     std::lock_guard guard(lock_);
     const auto now = Clock::now();
     std::erase_if(
@@ -208,7 +341,7 @@ void Directory::sweep()
                 s->state = Slot::retired;
                 s->deadline = now + 120s;
             }
-            else if (s->state == Slot::live)
+            else if (s->state == Slot::live || s->state == Slot::activating)
             {
                 s->deadline = Clock::time_point::max();
                 net::post(

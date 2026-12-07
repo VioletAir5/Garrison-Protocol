@@ -48,9 +48,10 @@ class Client:
         self.cleanup.callback(self.ws.close)
         self.request("auth", credential=self.credential)
         if intent == "create":
-            reply = self.request(intent, reservation=route["reservation"], **args)
+            reply = self.request(intent, reservation=route["reservation"], command_id=args["command_id"])
         else:
             reply = self.request(intent, room_id=route["room_id"])
+        self.mode = route.get("mode", "counter")
         self.room = route["room_id"]
         self.code = route.get("code", reply.get("code"))
         self.member = reply["member"]
@@ -64,7 +65,7 @@ class Client:
         if op in ("ok", "error"):
             return message
         if op == "snapshot":
-            assert self.stream is None and message["seq"] == 0
+            assert self.stream != message["stream"] and message["seq"] == 0
             self.stream = message["stream"]
             self.seq = 0
         else:
@@ -73,7 +74,13 @@ class Client:
             assert message["seq"] == self.seq, message
         if op in ("snapshot", "update"):
             self.view = message["view"]
-            if self.role == "spectator":
+            if self.mode == "garrison":
+                assert self.view["mode"] == "garrison"
+                assert (self.role == "player") == ("self" in self.view)
+                assert (self.role == "player" and self.view["phase"] == "defense") == (
+                    "total_remaining" in self.view
+                )
+            elif self.role == "spectator":
                 assert set(self.view) == {"round"}, self.view
             else:
                 assert set(self.view) == {"round", "self"}, self.view

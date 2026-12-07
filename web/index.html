@@ -22,12 +22,16 @@
   input { background: #101614; color: inherit; border: 1px solid #516158; min-width: 0; width: 160px; flex: 1; }
   article { background: #19221f; padding: 22px; border: 1px solid #34443c; border-radius: 12px; margin: 18px 0; }
   #roomCode { color: #c6eba7; font-family: monospace; }
-  #metrics { gap: 34px; margin-bottom: 22px; }
+  #metrics, #garrisonMetrics { gap: 34px; margin-bottom: 22px; }
   output { font-size: 2.6rem; display: block; line-height: 1.2; font-variant-numeric: tabular-nums; }
   #messages { list-style: none; height: 210px; overflow: auto; padding: 0; }
   li { overflow-wrap: anywhere; font-size: 15px; margin: 8px 0; }
   li small { margin-right: 12px; }
   #notice { color: #ffd5a0; margin-top: 12px; }
+  select { font: inherit; border: 1px solid #596577; color: inherit; background: #222c3b;
+    border-radius: 7px; padding: 9px 12px; }
+  input[type=number] { flex: 0 1 76px; min-width: 65px; }
+  #garrisonMetrics output { font-size: clamp(1.25rem, 4vw, 2rem); }
   [hidden] { display: none !important; }
 </style>
 <header><strong>GARRISON PROTOCOL</strong><span id="status" role="status">未连接</span></header>
@@ -35,7 +39,14 @@
   <section id="lobby">
     <h1>进入房间</h1>
     <p>创建双人房间，把房间码分享给另一名玩家或观众。</p>
-    <button id="create" class="primary">创建房间</button>
+    <div class="row">
+      <label for="mode">玩法</label>
+      <select id="mode">
+        <option value="counter">双人计数</option>
+        <option value="garrison">卫戍演示</option>
+      </select>
+      <button id="create" class="primary">创建房间</button>
+    </div>
     <article>
       <h2>已有房间码</h2>
       <form class="row" id="enter">
@@ -60,7 +71,7 @@
       <button id="disconnect">模拟断线</button>
       <button id="leave">退出房间</button>
     </div>
-    <article>
+    <article id="counter">
       <div class="row" id="metrics">
         <div><small>当前回合</small><output id="round"></output></div>
         <div id="privateCount"><small>我的计数</small><output id="count"></output></div>
@@ -70,6 +81,31 @@
         <button class="primary" id="ready">准备</button>
         <small>双方准备后推进一轮。增加计数会取消自己的准备。</small>
       </div>
+    </article>
+    <article id="garrison" hidden>
+      <div class="row" id="garrisonMetrics">
+        <div><small>波次</small><output id="wave"></output></div>
+        <div><small>基地生命</small><output id="base"></output></div>
+        <div><small>阶段</small><output id="phase"></output></div>
+      </div>
+      <p id="laneState"></p>
+      <div class="row" id="laneControls" hidden>
+        <button id="lane0">观战上路</button>
+        <button id="lane1">观战下路</button>
+      </div>
+      <form class="row" id="guardForm" hidden>
+        <label for="guardAmount">驻守点</label>
+        <input id="guardAmount" type="number" min="0" max="5" required>
+        <button>分配驻守</button>
+      </form>
+      <p id="reserve" hidden></p>
+      <form class="row" id="defenseForm" hidden>
+        <label for="supportAmount">联防投入</label>
+        <input id="supportAmount" type="number" min="0" max="2" value="0" required>
+        <button class="primary">确认联防</button>
+      </form>
+      <button class="primary" id="garrisonReady" hidden>准备</button>
+      <p id="settlement" role="status" hidden></p>
     </article>
     <article>
       <h2>房内聊天</h2>
@@ -139,11 +175,56 @@
     $('messages').scrollTop = $('messages').scrollHeight;
   }
 
+  function displayGarrison(view) {
+    const self = view.self;
+    const preparation = view.phase === 'prepare';
+    const defending = view.phase === 'defense';
+    const settled = view.phase === 'settled';
+    const phaseNames = {prepare:'整备', battle:'自动战斗', defense:'联防', settled:'结算'};
+    const laneNames = ['上路', '下路'];
+    $('wave').textContent = view.wave + ' / ' + view.total_waves;
+    $('base').textContent = view.base;
+    $('phase').textContent = phaseNames[view.phase];
+    const lane = view.lane;
+    $('laneState').textContent = laneNames[lane.id] + ' · 威胁 ' + lane.threat +
+      (lane.remaining === undefined ? '' : ' · 漏敌 ' + lane.remaining) +
+      (view.total_remaining === undefined ? '' : ' · 全线漏敌 ' + view.total_remaining);
+    $('laneControls').hidden = !!self;
+    $('lane0').disabled = lane.id === 0;
+    $('lane1').disabled = lane.id === 1;
+    $('guardForm').hidden = !self || !preparation;
+    $('reserve').hidden = !self || (!preparation && !defending);
+    $('defenseForm').hidden = !self || !defending || self.support !== undefined;
+    $('garrisonReady').hidden = !self || (!preparation && view.outcome !== 'ongoing');
+    $('garrisonReady').disabled = !!self?.ready;
+    $('garrisonReady').textContent = self?.ready ? '等待队友' : settled ? '下一波' : '准备';
+    $('settlement').hidden = !settled;
+    if (settled) {
+      const verdict = {won:'守住了基地', lost:'基地失守', ongoing:'本波结算'};
+      $('settlement').textContent = verdict[view.outcome] + ' · 基地损失 ' + view.damage;
+    }
+    if (self) {
+      if (document.activeElement !== $('guardAmount')) $('guardAmount').value = self.guard;
+      $('guardAmount').max = self.budget;
+      $('supportAmount').max = self.support_limit;
+      if (Number($('supportAmount').value) > self.support_limit) $('supportAmount').value = 0;
+      $('reserve').textContent = self.support === undefined
+        ? '剩余 ' + self.reserve + ' 点，本波联防最多 ' + self.support_limit + ' 点'
+        : '已提交 ' + self.support + ' 点，等待队友联防';
+    }
+  }
+
   function display(view) {
     round = view.round;
     $('round').textContent = round;
-    for (const id of ['privateCount', 'actions', 'chat']) $(id).hidden = !view.self;
-    if (view.self) {
+    const garrison = view.mode === 'garrison';
+    $('garrison').hidden = !garrison;
+    $('counter').hidden = garrison;
+    for (const id of ['privateCount', 'actions']) $(id).hidden = garrison || !view.self;
+    $('chat').hidden = !view.self;
+    if (garrison) {
+      displayGarrison(view);
+    } else if (view.self) {
       $('count').textContent = view.self.count;
       $('ready').textContent = view.self.ready ? '已准备' : '准备';
       $('ready').disabled = view.self.ready;
@@ -180,7 +261,10 @@
       const credential = saved?.credential || (await post('/identity', {})).credential;
       const command_id = uuid();
       const lookup = {intent, request_id: uuid()};
-      if (intent === 'create') lookup.command_id = command_id;
+      if (intent === 'create') {
+        lookup.command_id = command_id;
+        lookup.mode = $('mode').value;
+      }
       else if (intent === 'resume') lookup.room_id = saved.room_id;
       else lookup.code = $("code").value.trim().toUpperCase();
       const route = await post('/route', lookup, credential);
@@ -223,6 +307,17 @@
   $('forget').onclick = () => forget();
   $('add').onclick = () => command('counter.add', {round});
   $('ready').onclick = () => command('ready', {round});
+  $('guardForm').onsubmit = event => {
+    event.preventDefault();
+    command('guard.set', {round, amount: $('guardAmount').valueAsNumber});
+  };
+  $('defenseForm').onsubmit = event => {
+    event.preventDefault();
+    command('defense.commit', {round, amount: $('supportAmount').valueAsNumber});
+  };
+  $('garrisonReady').onclick = () => command('ready', {round});
+  $('lane0').onclick = () => command('watch.lane', {lane: 0});
+  $('lane1').onclick = () => command('watch.lane', {lane: 1});
   $('leave').onclick = () => { leaveRequest = command('leave'); };
   $('chat').onsubmit = e => {
     e.preventDefault();

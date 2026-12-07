@@ -51,7 +51,7 @@ end
 local function route(room)
     return {
         room_id = room.id, code = room.code, node_id = room.node,
-        ws_path = '/ws/' .. room.node
+        ws_path = '/ws/' .. room.node, mode = room.mode or 'counter'
     }
 end
 
@@ -110,6 +110,7 @@ if operation == 'route' then
     if input.intent == 'create' then
         local request = 'create:' .. input.actor .. ':' .. input.command
         room = find(request)
+        if room and (room.mode or 'counter') ~= input.mode then return err('id_conflict') end
         if not room then
             if redis.call('HLEN', rooms) >= 1024 then return err('busy') end
             local used = {}
@@ -136,6 +137,7 @@ if operation == 'route' then
             room = {
                 id = input.id, code = input.code, ticket = input.ticket,
                 actor = input.actor, command = input.command, node = owner, boot = entry.boot,
+                mode = input.mode,
                 state = 'reserved', until_ms = now + 30000
             }
             local code, ticket = indexes(room)

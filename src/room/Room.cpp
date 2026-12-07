@@ -39,26 +39,24 @@ bool valid(const Json& request, const std::string& room)
 }
 } // namespace
 
-Room::Room(std::string id, std::string code)
-    : id_(std::move(id)), code_(std::move(code))
+Room::Room(std::string id, std::string code, Mode mode)
+    : id_(std::move(id)), code_(std::move(code)), game_(make_gameplay(mode))
 {
 }
 
 Room::Json Room::view(const Member& member) const
 {
-    Json result{{"round", round_}};
-    if (member.player)
-    {
-        result["self"] = {{"count", member.count}, {"ready", member.ready}};
-    }
-    return result;
+    return game_->view(member.seat, member.watched_lane);
 }
 
 void Room::emit(const Member& member, Json event) const
 {
     if (member.sink)
     {
-        event["stream"] = id_ + "-" + std::to_string(member.epoch);
+        auto stream = id_ + "-" + std::to_string(member.epoch);
+        if (member.subscription)
+            stream += "-" + std::to_string(member.subscription);
+        event["stream"] = std::move(stream);
         member.sink(std::move(event));
     }
 }
@@ -69,6 +67,22 @@ void Room::broadcast(const Json& event) const
     {
         emit(member, event);
     }
+}
+
+void Room::snapshot(const Member& member) const
+{
+    emit(member, {{"op", "snapshot"}, {"view", view(member)}, {"chat_tail", chat_}});
+}
+
+void Room::update(const Member& member) const
+{
+    emit(member, {{"op", "update"}, {"view", view(member)}});
+}
+
+void Room::update_all() const
+{
+    for (const auto& [actor, member] : members_)
+        update(member);
 }
 
 const Room::Receipt* Room::previous(const std::string& actor, const Json& command) const
@@ -145,7 +159,12 @@ Room::Epoch Room::attach(const std::string& actor, const Json& request,
         if (full(actor))
             return reject("busy");
         Member member{};
-        member.player = player;
+        if (player)
+        {
+            Seat seat = occupied_[0] ? 1 : 0;
+            occupied_[seat] = true;
+            member.seat = seat;
+        }
         member.id = "m" + std::to_string(++next_member_);
         it = members_.emplace(actor, std::move(member)).first;
         if (player)
@@ -158,7 +177,7 @@ Room::Epoch Room::attach(const std::string& actor, const Json& request,
     member.sink = std::move(sink);
     Json ack{{"op", "ok"}, {"request_id", request.at("request_id")},
              {"room_id", id_}, {"code", code_}, {"member", member.id},
-             {"role", member.player ? "player" : "spectator"}};
+             {"role", member.seat ? "player" : "spectator"}};
     if (op != "resume")
     {
         ack["command_id"] = request.at("command_id");
@@ -166,27 +185,29 @@ Room::Epoch Room::attach(const std::string& actor, const Json& request,
             remember(actor, command, ack, now);
     }
     member.sink(std::move(ack));
-    emit(member, {{"op", "snapshot"}, {"view", view(member)}, {"chat_tail", chat_}});
+    snapshot(member);
     if (old)
         old({{"op", "replaced"}});
     return member.epoch;
 }
 
-bool Room::apply(const std::string& actor, Epoch epoch, const Json& request, Time now)
+bool Room::apply(const std::string& actor, Epoch epoch, const Json& request, Time now, const SubmitBattles& submit)
 {
     expire(now);
     auto it = members_.find(actor);
     if (it == members_.end() || it->second.epoch != epoch || !it->second.sink)
         return false;
     auto& member = it->second;
-    auto reject = [&](const char* code) {
+    auto reject = [&](const std::string& code) {
         member.sink(error(request, code));
         return true;
     };
     const auto op = text(request, "op");
     if (!valid(request, id_) || op == "resume")
         return reject("bad_message");
-    if (!member.player && op != "leave")
+    if (!member.seat && op != "leave" && op != "watch.lane")
+        return reject("forbidden");
+    if (member.seat && op == "watch.lane")
         return reject("forbidden");
     const Json command = identity(request, id_);
     if (auto prior = previous(actor, command))
@@ -228,49 +249,69 @@ bool Room::apply(const std::string& actor, Epoch epoch, const Json& request, Tim
         broadcast(event);
         return true;
     }
-    if (op != "counter.add" && op != "ready")
-        return reject("bad_message");
+    if (op == "watch.lane")
+    {
+        const auto lane = bounded_number(request, "lane", 1);
+        if (game_->mode() != Mode::garrison || !lane)
+            return reject("bad_message");
+        ack["lane"] = *lane;
+        confirm();
+        if (member.watched_lane != static_cast<Seat>(*lane))
+        {
+            member.watched_lane = static_cast<Seat>(*lane);
+            ++member.subscription;
+            snapshot(member);
+        }
+        return true;
+    }
     if (!request.contains("round") || !request.at("round").is_number_integer())
         return reject("bad_message");
-    if (request.at("round") != round_)
+    const auto round = game_->round();
+    if (request.at("round") != round)
         return reject("stale_round");
     if (op == "ready" && players_ != 2)
         return reject("not_ready");
 
-    ack["applied_round"] = round_;
-    if (op == "counter.add")
-    {
-        ++member.count;
-        member.ready = false;
-    }
-    else if (member.ready)
-    {
-        confirm();
-        return true;
-    }
-    else
-    {
-        member.ready = true;
-    }
-    const bool advance = member.ready && std::all_of(
+    const bool both_online = players_ == 2 && std::all_of(
         members_.begin(), members_.end(), [](const auto& entry) {
             const Member& seat = entry.second;
-            return !seat.player || (seat.ready && seat.sink);
+            return !seat.seat || seat.sink;
         });
-    if (!advance)
-    {
-        confirm();
-        emit(member, {{"op", "update"}, {"view", view(member)}});
-        return true;
-    }
-    ++round_;
-    for (auto& [name, seat] : members_)
-        seat.ready = false;
+    const auto effect = game_->apply(*member.seat, request, both_online, submit);
+    if (!effect.error.empty())
+        return reject(std::string(effect.error));
+
+    ack["applied_round"] = round;
     confirm();
-    broadcast({{"op", "round.advanced"}, {"round", round_}});
-    for (const auto& [name, seat] : members_)
-        emit(seat, {{"op", "update"}, {"view", view(seat)}});
+    if (effect.round_advanced)
+        broadcast({{"op", "round.advanced"}, {"round", game_->round()}});
+    if (effect.views == GameplayEffect::all_views)
+        update_all();
+    else if (effect.views == GameplayEffect::private_view)
+        update(member);
     return true;
+}
+
+void Room::complete_battle(const LaneResult& result, Time now)
+{
+    expire(now);
+    if (closed_)
+        return;
+    switch (game_->complete(result))
+    {
+    case BattleProgress::ignored:
+        return;
+    case BattleProgress::phase:
+        update_all();
+        return;
+    case BattleProgress::lane:
+        for (const auto& [actor, member] : members_)
+        {
+            if (member.seat.value_or(member.watched_lane) == result.lane)
+                update(member);
+        }
+        return;
+    }
 }
 
 void Room::detach(const std::string& actor, Epoch epoch, Time now)
@@ -279,16 +320,18 @@ void Room::detach(const std::string& actor, Epoch epoch, Time now)
     if (it == members_.end() || it->second.epoch != epoch || !it->second.sink)
         return;
     it->second.sink = {};
-    it->second.ready = false;
+    if (it->second.seat)
+        game_->disconnect(*it->second.seat);
     it->second.deadline = now + 60s;
 }
 
 void Room::remove(const std::string& actor)
 {
-    bool player = members_.at(actor).player;
+    const auto seat = members_.at(actor).seat;
     members_.erase(actor);
-    if (!player)
+    if (!seat)
         return;
+    occupied_[*seat] = false;
     if (--players_ == 0)
     {
         closed_ = true;
@@ -296,12 +339,8 @@ void Room::remove(const std::string& actor)
         members_.clear();
         return;
     }
-    ++round_;
-    for (auto& [name, seat] : members_)
-    {
-        seat.ready = false;
-        emit(seat, {{"op", "update"}, {"view", view(seat)}});
-    }
+    game_->remove(*seat);
+    update_all();
 }
 
 void Room::expire(Time now)

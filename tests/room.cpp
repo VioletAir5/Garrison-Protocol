@@ -133,6 +133,89 @@ void chat_and_leave()
     room.attach("p", leave, retry.sink());
     check(retry.last().at("left") == "R", "missing leave receipt");
 }
+void garrison_async_results()
+{
+    Room room("G", "GARR", gp::Mode::garrison);
+    Client a, b, observer, resumed;
+    const auto now = Room::Time{};
+    const auto ea = room.attach("a", request("create", "a1"), a.sink(), now);
+    const auto eb = room.attach("b", request("join", "b1"), b.sink(), now);
+    const auto ew = room.attach("w", request("watch", "w1"), observer.sink(), now);
+    auto guard = play("guard.set", "a2");
+    guard["amount"] = 3;
+    room.apply("a", ea, guard, now);
+    check(a.last().at("view").at("self").at("guard") == 3, "private guard missing");
+    check(b.received.size() == 2 && observer.received.size() == 2, "guard leaked");
+    auto switch_lane = request("watch.lane", "w2");
+    switch_lane["lane"] = 1;
+    const auto original = observer.last().at("stream");
+    room.apply("w", ew, switch_lane, now);
+    check(observer.last().at("op") == "snapshot" && observer.last().at("stream") != original &&
+          observer.last().at("view").at("lane").at("id") == 1, "spectator stream did not reset");
+    auto snapshot = observer.last();
+    room.apply("w", ew, switch_lane, now);
+    check(observer.last().at("op") == "ok", "duplicate switching produced a snapshot");
+    check(!snapshot.at("view").contains("self"), "spectator received private choices");
+
+    std::vector<gp::LaneTask> queued;
+    auto submit = [&](const auto& tasks) {
+        queued.insert(queued.end(), tasks.begin(), tasks.end());
+        return true;
+    };
+    room.apply("a", ea, play("ready", "a3"), now, submit);
+    room.apply("b", eb, play("ready", "b2"), now, [](const auto&) { return false; });
+    check(b.last().at("code") == "busy", "queue saturation did not reject ready");
+    room.apply("b", eb, play("ready", "b2"), now, submit);
+    room.apply("b", eb, play("ready", "b2"), now, submit);
+    check(queued.size() == 2, "ready submitted duplicate tasks");
+    check(queued[0].guard == 3 && queued[1].guard == 0, "worker input did not freeze");
+    check(observer.last().at("view").at("phase") == "battle", "battle did not start");
+    const auto a_frames = a.received.size();
+    const auto east = gp::simulate_lane(queued[1]);
+    auto wrong_id = east;
+    ++wrong_id.id;
+    room.complete_battle(wrong_id, now);
+    check(observer.last().at("view").at("phase") == "battle" &&
+          !observer.last().at("view").at("lane").contains("remaining"), "unknown task was applied");
+    room.complete_battle(east, now);
+    const auto observer_frames = observer.received.size();
+    room.complete_battle(east, now);
+    check(observer.received.size() == observer_frames && a.received.size() == a_frames,
+          "duplicate or other lane was published");
+    check(observer.last().at("view").at("phase") == "battle", "only one path triggered defense");
+
+    room.complete_battle(gp::simulate_lane(queued[0]), now);
+    check(a.last().at("view").at("phase") == "defense", "defense did not start");
+    auto defense = play("defense.commit", "a4");
+    defense["amount"] = 2;
+    room.apply("a", ea, defense, now);
+    room.detach("a", ea, now);
+    auto live = room.attach("a", request("resume", "a5"), resumed.sink(), now);
+    check(live && resumed.last().at("view").at("self").at("support") == 2, "support lost on resume");
+    room.detach("a", ea, now);
+    defense = play("defense.commit", "b3");
+    defense["amount"] = 1;
+    room.apply("b", eb, defense, now);
+    check(resumed.last().at("view").at("base") == 2 && resumed.last().at("view").at("damage") == 1,
+          "settlement incorrect or connection fenced incorrectly");
+    room.apply("b", eb, defense, now);
+    check(b.last().at("applied_round") == 1, "settlement reply was not idempotent");
+    room.apply("a", live, play("ready", "a6"), now, submit);
+    room.apply("b", eb, play("ready", "b4"), now, submit);
+    room.apply("a", live, play("ready", "a7", 2), now, submit);
+    room.apply("b", eb, play("ready", "b5", 2), now, submit);
+    check(queued.size() == 4, "new wave did not schedule");
+    room.complete_battle(east, now);
+    check(observer.last().at("view").at("phase") == "battle" &&
+          !observer.last().at("view").at("lane").contains("remaining"), "old wave result was applied");
+    room.apply("b", eb, request("leave", "b6"), now);
+    room.complete_battle(gp::simulate_lane(queued[2]), now);
+    room.complete_battle(gp::simulate_lane(queued[3]), now);
+    check(resumed.last().at("view").at("round") == 3 && resumed.last().at("view").at("wave") == 2 &&
+          resumed.last().at("view").at("base") == 2 &&
+          resumed.last().at("view").at("phase") == "prepare", "leave did not fence old tasks");
+}
+
 } // namespace
 
 int main()
@@ -141,4 +224,5 @@ int main()
     play_round(true);
     resume_and_expire();
     chat_and_leave();
+    garrison_async_results();
 }

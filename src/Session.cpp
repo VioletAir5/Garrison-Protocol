@@ -170,7 +170,12 @@ class Session : public std::enable_shared_from_this<Session>
             if (k == "reservation" && op == "create")
                 continue;
             if (k == "round" &&
-                (op == "ready" || op == "counter.add"))
+                (op == "ready" || op == "counter.add" || op == "guard.set" ||
+                 op == "defense.commit"))
+                continue;
+            if (k == "amount" && (op == "guard.set" || op == "defense.commit"))
+                continue;
+            if (k == "lane" && op == "watch.lane")
                 continue;
             if (k == "text" && op == "chat")
                 continue;
@@ -274,7 +279,10 @@ class Session : public std::enable_shared_from_this<Session>
                 }
                 if (epoch)
                 {
-                    if (!slot->room.apply(actor, epoch, msg))
+                    if (!slot->room.apply(actor, epoch, msg, Clock::now(),
+                        [&directory = self->directory_, &slot](const auto& tasks) {
+                            return directory.submit_battles(slot, tasks);
+                        }))
                         epoch = 0;
                 }
                 else

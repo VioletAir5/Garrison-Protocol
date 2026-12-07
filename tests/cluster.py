@@ -16,6 +16,7 @@ from urllib.request import ProxyHandler, build_opener
 
 from websockets.sync.client import connect
 
+from garrison import exercise as exercise_garrison
 from ws_flow import Client, player, uid
 
 
@@ -208,6 +209,7 @@ def main(binary, nginx):
         finally:
             os.kill(redis.pid, signal.SIGCONT)
         print("PASS Redis timeout returns 503 while existing players still advance")
+        exercise_garrison(PUBLIC)
 
 
 if __name__ == "__main__":

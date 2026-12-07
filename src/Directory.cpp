@@ -42,14 +42,15 @@ Json failure(const Json& msg, std::string code)
                       code == "directory_unavailable" || code == "no_node"}};
 }
 
-Slot::Slot(net::io_context& io, std::string creator, std::string cid)
+Slot::Slot(net::io_context& io, std::string creator, std::string cid, Mode selected)
     : strand(net::make_strand(io))
     , id(random_id())
     , code(random_id(3))
     , owner(std::move(creator))
     , command(std::move(cid))
     , ticket(random_id())
-    , room(id, code)
+    , mode(selected)
+    , room(id, code, mode)
     , deadline(Clock::now() + 30s)
 {
 }
@@ -61,7 +62,8 @@ Slot::Slot(net::io_context& io, const Json& reservation)
     , owner(field(reservation, "actor"))
     , command(field(reservation, "command"))
     , ticket(field(reservation, "ticket"))
-    , room(id, code)
+    , mode(parse_mode(field(reservation, "mode")).value_or(Mode::counter))
+    , room(id, code, mode)
     , state(activating)
     , deadline(Clock::time_point::max())
 {
@@ -163,6 +165,10 @@ Json Directory::route(const std::string& actor, const Json& msg)
     const auto rid = field(msg, "request_id");
     if (rid.empty() || rid.size() > 128)
         return failure(msg, "bad_message");
+    const auto mode = msg.contains("mode") ? parse_mode(field(msg, "mode"))
+                                           : std::optional{Mode::counter};
+    if (!mode || (msg.contains("mode") && intent != "create"))
+        return failure(msg, "bad_message");
     if (redis_)
     {
         Json query = {
@@ -173,6 +179,7 @@ Json Directory::route(const std::string& actor, const Json& msg)
         {
             if (cid.empty() || cid.size() > 128)
                 return failure(msg, "bad_message");
+            query["mode"] = mode_name(*mode);
             query["id"] = random_id();
             query["code"] = random_id(3);
             query["ticket"] = random_id();
@@ -194,6 +201,8 @@ Json Directory::route(const std::string& actor, const Json& msg)
         for (auto& [id, s] : slots_)
             if (s->owner == actor && s->command == cid)
                 slot = s;
+        if (slot && slot->mode != *mode)
+            return failure(msg, "id_conflict");
         if (!slot)
         {
             if (draining_)
@@ -208,7 +217,7 @@ Json Directory::route(const std::string& actor, const Json& msg)
                 return failure(msg, "busy");
             do
             {
-                slot = std::make_shared<Slot>(io_, actor, cid);
+                slot = std::make_shared<Slot>(io_, actor, cid, *mode);
             } while (slots_.contains(slot->id) ||
                      std::any_of(
                          slots_.begin(),
@@ -245,7 +254,7 @@ Json Directory::route(const std::string& actor, const Json& msg)
         {"request_id", rid},
         {"room_id", slot->id},
         {"code", slot->code},
-        {"ws_path", "/ws"}};
+        {"ws_path", "/ws"}, {"mode", mode_name(slot->mode)}};
     if (intent == "create")
         reply["reservation"] = slot->ticket;
     return reply;
@@ -317,6 +326,37 @@ Directory::lookup(const std::string& actor, const Json& msg, std::string& error)
         field(msg, "op") == "leave")
         return it->second;
     return {};
+}
+
+bool Directory::submit_battles(const std::shared_ptr<Slot>& slot, const std::array<LaneTask, 2>& tasks)
+{
+    const auto count = static_cast<unsigned>(tasks.size());
+    if (battle_jobs_.fetch_add(count) > max_battle_jobs - count)
+    {
+        battle_jobs_.fetch_sub(count);
+        return false;
+    }
+    for (const auto& task : tasks)
+    {
+        net::post(battles_, [this, room = std::weak_ptr<Slot>(slot), task]
+        {
+            auto result = simulate_lane(task);
+            if (auto target = room.lock())
+            {
+                net::post(target->strand, [this, room, result]
+                {
+                    if (auto live = room.lock())
+                        live->room.complete_battle(result);
+                    battle_jobs_.fetch_sub(1);
+                });
+            }
+            else
+            {
+                battle_jobs_.fetch_sub(1);
+            }
+        });
+    }
+    return true;
 }
 
 void Directory::sweep()

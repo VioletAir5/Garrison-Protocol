@@ -22,10 +22,11 @@ Json failure(const Json& msg, std::string code);
 
 struct Slot
 {
-    Slot(net::io_context& io, std::string owner, std::string command);
+    Slot(net::io_context& io, std::string owner, std::string command, Mode mode);
     Slot(net::io_context& io, const Json& reservation);
     net::strand<net::io_context::executor_type> strand;
     const std::string id, code, owner, command, ticket;
+    const Mode mode;
     Room room;
     enum State
     {
@@ -55,6 +56,7 @@ public:
     lookup(const std::string& actor, const Json& msg, std::string& error);
     std::string publish(const Slot& slot) const;
     void sweep();
+    bool submit_battles(const std::shared_ptr<Slot>& slot, const std::array<LaneTask, 2>& tasks);
 
     // Run bounded blocking directory work off the network and room executors.
     // Completion is always queued back to the caller's executor.
@@ -94,6 +96,9 @@ private:
     std::map<std::string, Identity> identities_;
     std::map<std::string, std::shared_ptr<Slot>> slots_;
     // Destroy the workers before the state their tasks can access.
+    static constexpr unsigned max_battle_jobs = 128;
+    std::atomic<unsigned> battle_jobs_{0};
     net::thread_pool control_{2};
+    net::thread_pool battles_{2};
 };
 } // namespace gp

@@ -10,7 +10,7 @@ add_executable(room_service src/app/main.cpp)
 target_compile_features(room_service PRIVATE cxx_std_20)
 target_link_libraries(room_service PRIVATE Boost::headers Threads::Threads)
 
-add_library(room src/room/Room.cpp)
+add_library(room src/room/Room.cpp src/room/Gameplay.cpp)
 target_compile_features(room PUBLIC cxx_std_20)
 target_include_directories(room PUBLIC src)
 target_include_directories(room SYSTEM PUBLIC vendor)

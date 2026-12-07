@@ -223,11 +223,8 @@ BinPackParameters: false
 
 AlignAfterOpenBracket: BlockIndent
 AlignOperands: Align
-# Prefer breaking after '=' to keep the type and variable name together.
-PenaltyBreakAssignment: 10
+PenaltyBreakAssignment: 500
 PenaltyBreakBeforeFirstCallParameter: 0
-# Keep the return type and function name together when wrapping parameters.
-PenaltyReturnTypeOnItsOwnLine: 10000
 
 # ============================================================
 # C++ initialization

@@ -1,5 +1,7 @@
 CompileFlags:
-  CompilationDatabase: build/clangd
+  CompilationDatabase: build
+  # Boost.Asio 1.74 checks Clang for the older coroutine TS.
+  Add: [-DBOOST_ASIO_HAS_CO_AWAIT=1]
 
 Diagnostics:
   UnusedIncludes: Strict

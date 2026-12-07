@@ -1,0 +1,61 @@
+# 本机 SDK、下载包和第三方依赖
+/downloads/
+/third_party/
+/tools/VulkanSDK/
+
+# CMake 构建目录和生成文件
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+/Debug/
+/Release/
+/x64/
+/x86/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+compile_commands.json
+build.ninja
+rules.ninja
+.ninja_deps
+.ninja_log
+/CMakeUserPresets.json
+
+# C/C++ 编译产物、着色器字节码和本地扩展安装包
+*.obj
+*.o
+*.pch
+*.pdb
+*.ipdb
+*.iobj
+*.ilk
+*.idb
+*.tlog/
+*.exe
+*.dll
+*.lib
+*.exp
+*.a
+*.so
+*.dylib
+*.spv
+*.vsix
+
+# 编辑器本地配置和 clangd 缓存
+/.vs/
+/.vscode/
+/.idea/
+.cache/
+
+# 临时文件和系统杂项
+*.log
+*.tmp
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini

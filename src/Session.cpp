@@ -253,6 +253,11 @@ public:
     }
     void start(Request request)
     {
+        // Send small replies and subsequent events without waiting for a delayed ACK.
+        beast::error_code option_error;
+        socket_.next_layer().set_option(net::ip::tcp::no_delay(true), option_error);
+        if (option_error)
+            return stop();
         socket_.read_message_max(8192);
         socket_.set_option(ws::stream_base::timeout{5s, 45s, true});
         socket_.async_accept(

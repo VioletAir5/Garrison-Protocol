@@ -32,7 +32,7 @@ class Client:
         with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
             return json.load(response)
 
-    def attach(self, intent, **target):
+    def attach(self, intent, *, ping_interval=20, **target):
         args = dict(target)
         if intent == "create":
             args["command_id"] = uid()
@@ -43,7 +43,8 @@ class Client:
             assert retry["reservation"] == route["reservation"]
 
         url = self.origin.replace("http://", "ws://") + route["ws_path"]
-        self.ws = connect(url, origin=self.origin, proxy=None, close_timeout=1, open_timeout=5)
+        self.ws = connect(url, origin=self.origin, proxy=None, close_timeout=1,
+                          open_timeout=5, ping_interval=ping_interval)
         self.cleanup.callback(self.ws.close)
         self.request("auth", credential=self.credential)
         if intent == "create":

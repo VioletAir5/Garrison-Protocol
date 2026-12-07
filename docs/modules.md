@@ -4,6 +4,24 @@ RoomService 为按房间码进入的两名玩家和只读观众提供同一局�
 
 **起点**　初始服务在 `src/app/main.cpp` 中通过 Boost.Asio 协程接收连接，使用 Boost.Beast 处理 `GET /health`。以下是目标职责，按[演化路径](evolution.md)逐步从这个入口拆出。表中的模块名描述职责，实际文件随对应步骤引入。
 
+## codex 分支的实际实现
+
+| 从哪里读 | 当前分工 |
+| --- | --- |
+| [main.cpp](../src/app/main.cpp) | 一个 io_context 由两个线程运行。监听器为每条连接分配独立 strand，HTTP 升级后移交 socket。SIGINT 和 SIGTERM 直接停止事件循环，尚无节点摘除流程。 |
+| [Directory](../src/Directory.cpp) | 短互斥锁保护本机身份表、房码和预留索引。Slot 持有独立 strand 和 Room。预留 30 秒，激活后才允许其他人加入。最多 64 个活跃或预留房间。 |
+| [Session](../src/Session.cpp) | 串行读取、认证并解码，跨执行上下文投递房间任务。单条消息最多 8 KiB，认证与单次写入各限 5 秒。 |
+| [Room](../src/room/Room.cpp) | 只在房间串行上下文修改成员、代次、轮号、私有计数和回执。每房两名玩家、最多 16 名观众。测试玩法暂与 Room 同文件，等第二种玩法出现再拆接口。 |
+| [Outbox](../src/Outbox.hpp) | 入队时先在短锁内计费，再唤醒连接上的异步写回调。配额覆盖在途写入，溢出封闭队列并通知连接关闭。 |
+
+### 最短联调路径
+
+1. `POST /identity` 发送 `{}`，取回 `credential`。之后调用 `POST /route` 时使用 `Authorization: Bearer <credential>`。建房请求示例为 `{"intent":"create","request_id":"r1","command_id":"c1"}`。重试沿用 c1。加入或观战改用 `join` 或 `watch` 和 `code`，恢复使用 `resume` 和 `room_id`。
+2. 按返回的 `ws_path` 在同域连接，发 `{"op":"auth","request_id":"r2","credential":"<credential>"}`。认证成功后发送 `{"op":"create","request_id":"r3","command_id":"c1","reservation":"<reservation>"}`。其他入口传 `room_id`，加入和观战另带各自的命令 ID。
+3. 收到 `ok` 和 `snapshot` 后，玩家可以发送 `{"op":"ready","request_id":"r4","command_id":"c2","round":1}`。玩家视图形如 `{"round":1,"self":{"count":0,"ready":true}}`，观众只收到 `{"round":1}`。聊天使用 `{"op":"chat","request_id":"r5","command_id":"c3","text":"就绪"}`，最多 256 字节，快照保留最近 32 条。
+4. 房内回执按身份保留 120 秒，每个身份最多 256 条。容量满时新命令可能返回 `busy`。有效绑定下重试要保留原业务字段和命令 ID。跨连接先恢复身份和席位。`id_conflict` 表示同一命令 ID 的参数不同，`stale_round` 表示轮号已过期。恢复不承诺补发每一条历史事件。
+
+
 ## 一条准备指令经过谁
 
 ```mermaid

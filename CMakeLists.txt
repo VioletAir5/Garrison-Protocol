@@ -30,3 +30,5 @@ if(BUILD_TESTING)
     target_link_libraries(outbox_tests PRIVATE room)
     add_test(NAME outbox_limits COMMAND outbox_tests)
 endif()
+
+configure_file(web/index.html index.html COPYONLY)

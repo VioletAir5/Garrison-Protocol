@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Garrison Protocol · 房间</title>
+<style>
+  :root { color-scheme: dark; font: 16px/1.55 system-ui, sans-serif; color: #f0f3f0; background: #101614; }
+  * { box-sizing: border-box; }
+  body { max-width: 850px; margin: 0 auto; padding: 5vh 22px; }
+  header, .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  header { justify-content: space-between; border-bottom: 1px solid #35413c; padding-bottom: 16px; }
+  strong { font: bold 14px monospace; letter-spacing: .1em; color: #c6eba7; }
+  h1 { font-size: clamp(2rem, 6vw, 3.25rem); line-height: 1.2; margin: 40px 0 15px; }
+  h2, p { margin: 0 0 16px; }
+  h2 { font-size: 17px; }
+  p, small, #status { color: #afbeb6; }
+  button, input { font: inherit; border-radius: 7px; padding: 10px 16px; }
+  button { background: #26352e; border: 1px solid #405148; cursor: pointer; color: inherit; }
+  button:hover { border-color: #c6eba7; }
+  button.primary { background: #c6eba7; color: #142113; border-color: transparent; font-weight: 650; }
+  button:disabled { opacity: .5; cursor: default; }
+  input { background: #101614; color: inherit; border: 1px solid #516158; min-width: 0; width: 160px; flex: 1; }
+  article { background: #19221f; padding: 22px; border: 1px solid #34443c; border-radius: 12px; margin: 18px 0; }
+  #roomCode { color: #c6eba7; font-family: monospace; }
+  #metrics { gap: 34px; margin-bottom: 22px; }
+  output { font-size: 2.6rem; display: block; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  #messages { list-style: none; height: 210px; overflow: auto; padding: 0; }
+  li { overflow-wrap: anywhere; font-size: 15px; margin: 8px 0; }
+  li small { margin-right: 12px; }
+  #notice { color: #ffd5a0; margin-top: 12px; }
+  [hidden] { display: none !important; }
+</style>
+<header><strong>GARRISON PROTOCOL</strong><span id="status" role="status">未连接</span></header>
+<main>
+  <section id="lobby">
+    <h1>进入房间</h1>
+    <p>创建双人房间，把房间码分享给另一名玩家或观众。</p>
+    <button id="create" class="primary">创建房间</button>
+    <article>
+      <h2>已有房间码</h2>
+      <form class="row" id="enter">
+        <input id="code" aria-label="房间码" placeholder="输入房间码" maxlength="32" required autocomplete="off">
+        <button value="join">加入房间</button>
+        <button value="watch">只读观战</button>
+      </form>
+    </article>
+  </section>
+  <section id="recover" hidden>
+    <h1>连接已断开</h1>
+    <p>断线后席位保留 60 秒。重连会恢复最新状态和最近的聊天。</p>
+    <div class="row">
+      <button class="primary" id="resume">重连房间</button>
+      <button id="forget">放弃恢复</button>
+    </div>
+  </section>
+  <section id="room" hidden>
+    <h1>房间 <span id="roomCode"></span></h1>
+    <div class="row">
+      <span id="member"></span>
+      <button id="disconnect">模拟断线</button>
+      <button id="leave">退出房间</button>
+    </div>
+    <article>
+      <div class="row" id="metrics">
+        <div><small>当前回合</small><output id="round"></output></div>
+        <div id="privateCount"><small>我的计数</small><output id="count"></output></div>
+      </div>
+      <div id="actions" class="row">
+        <button id="add">计数 +1</button>
+        <button class="primary" id="ready">准备</button>
+        <small>双方准备后推进一轮。增加计数会取消自己的准备。</small>
+      </div>
+    </article>
+    <article>
+      <h2>房内聊天</h2>
+      <ol id="messages" aria-live="polite"></ol>
+      <form class="row" id="chat">
+        <input id="text" aria-label="聊天消息" placeholder="输入消息" required autocomplete="off">
+        <button>发送</button>
+      </form>
+    </article>
+  </section>
+  <p id="notice" role="alert"></p>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const uuid = () => crypto.randomUUID();
+  const key = 'garrison.room';
+  let saved = JSON.parse(sessionStorage.getItem(key));
+  let ws, stream, seq, round, leaveRequest;
+
+  function show(page, status, note = '') {
+    for (const id of ['lobby', 'recover', 'room']) $(id).hidden = page !== id;
+    $('status').textContent = status;
+    $('notice').textContent = note;
+  }
+
+  function reset(note = '') {
+    const socket = ws;
+    ws = null;
+    socket?.close();
+    $('messages').replaceChildren();
+    $('count').textContent = '';
+    show(saved ? 'recover' : 'lobby', '未连接', note);
+  }
+
+  function forget(note) {
+    sessionStorage.removeItem(key);
+    saved = null;
+    reset(note);
+  }
+
+  async function post(path, data, credential) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (credential) headers.Authorization = 'Bearer ' + credential;
+    const response = await fetch(path, {method:'POST', headers, body:JSON.stringify(data)});
+    const result = await response.json();
+    if (!response.ok || result.op === 'error') throw Error(result.code || response.status);
+    return result;
+  }
+
+  function send(op, data = {}) {
+    const request_id = uuid();
+    ws.send(JSON.stringify({op, request_id, ...data}));
+    return request_id;
+  }
+
+  function command(op, data = {}) {
+    return send(op, {command_id: uuid(), ...data});
+  }
+
+  function appendChat(message) {
+    const line = document.createElement('li');
+    const author = document.createElement('small');
+    author.textContent = message.from === saved.member ? '我' : message.from;
+    line.append(author, document.createTextNode(message.text));
+    $('messages').append(line);
+    if ($('messages').children.length > 100) $('messages').firstChild.remove();
+    $('messages').scrollTop = $('messages').scrollHeight;
+  }
+
+  function display(view) {
+    round = view.round;
+    $('round').textContent = round;
+    for (const id of ['privateCount', 'actions', 'chat']) $(id).hidden = !view.self;
+    if (view.self) {
+      $('count').textContent = view.self.count;
+      $('ready').textContent = view.self.ready ? '已准备' : '准备';
+      $('ready').disabled = view.self.ready;
+    }
+  }
+
+  function handleEvent(message) {
+    if (message.op === 'snapshot') {
+      if (message.seq !== 0) return reset('快照序号无效，请重新连接。');
+      stream = message.stream;
+      seq = 0;
+      $('roomCode').textContent = saved.code;
+      $('member').textContent = saved.role === 'player' ? '玩家 · ' + saved.member : '观众 · 只读';
+      $('messages').replaceChildren();
+      for (const line of message.chat_tail || []) appendChat(line);
+      display(message.view);
+      show('room', '已连接');
+      return;
+    }
+    if (message.op === 'room.closed') return forget('房间已关闭。');
+    if (message.op === 'replaced') return forget('已在其他连接恢复席位。');
+    if (message.stream !== stream || message.seq !== seq + 1)
+      return reset('订阅中断，请重新连接获取最新快照。');
+    seq = message.seq;
+    if (message.op === 'update') display(message.view);
+    if (message.op === 'chat.event') appendChat(message);
+  }
+
+  async function connect(intent) {
+    show(null, '连接中…');
+    stream = null;
+    leaveRequest = null;
+    try {
+      const credential = saved?.credential || (await post('/identity', {})).credential;
+      const command_id = uuid();
+      const lookup = {intent, request_id: uuid()};
+      if (intent === 'create') lookup.command_id = command_id;
+      else if (intent === 'resume') lookup.room_id = saved.room_id;
+      else lookup.code = $("code").value.trim().toUpperCase();
+      const route = await post('/route', lookup, credential);
+      const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = ws = new WebSocket(protocol + '//' + location.host + route.ws_path);
+      let authRequest, attachRequest;
+      socket.onopen = () => { authRequest = send('auth', {credential}); };
+      socket.onclose = () => { if (ws === socket) reset('连接已关闭。'); };
+      socket.onmessage = e => {
+        if (ws !== socket) return;
+        const message = JSON.parse(e.data);
+        if (message.op === 'error') {
+          if (!stream) return reset('连接失败 · ' + message.code);
+          $('notice').textContent = '请求未完成 · ' + message.code;
+          return;
+        }
+        if (message.op !== 'ok') return handleEvent(message);
+        $('notice').textContent = '';
+        if (message.request_id === authRequest) {
+          const payload = intent === 'create' ? {reservation:route.reservation} : {room_id:route.room_id};
+          if (intent !== 'resume') payload.command_id = command_id;
+          attachRequest = send(intent, payload);
+        } else if (message.request_id === attachRequest) {
+          saved = {credential, room_id:route.room_id, code:route.code || message.code || saved?.code,
+                   member:message.member, role:message.role};
+          sessionStorage.setItem(key, JSON.stringify(saved));
+        } else if (message.request_id === leaveRequest) {
+          forget('已退出房间。');
+        }
+      };
+    } catch (error) {
+      reset('连接失败 · ' + error.message);
+    }
+  }
+
+  $('create').onclick = () => connect('create');
+  $('enter').onsubmit = e => { e.preventDefault(); connect(e.submitter?.value || 'join'); };
+  $('disconnect').onclick = () => reset();
+  $('resume').onclick = () => connect('resume');
+  $('forget').onclick = () => forget();
+  $('add').onclick = () => command('counter.add', {round});
+  $('ready').onclick = () => command('ready', {round});
+  $('leave').onclick = () => { leaveRequest = command('leave'); };
+  $('chat').onsubmit = e => {
+    e.preventDefault();
+    const text = $('text').value.trim();
+    if (!text) return;
+    if (new TextEncoder().encode(text).length > 256) {
+      $('notice').textContent = '消息最多 256 字节。';
+      return;
+    }
+    command('chat', {text});
+    $('text').value = '';
+  };
+  reset();
+</script>
+</html>

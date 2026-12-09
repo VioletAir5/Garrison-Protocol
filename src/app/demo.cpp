@@ -1,3 +1,5 @@
+#include <bits/chrono.h>
+
 #include <charconv>
 #include <chrono>
 #include <iomanip>
@@ -5,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility> // std::exchange is used by Boost.Asio 1.74.
 #include <vector>

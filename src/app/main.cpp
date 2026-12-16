@@ -1,6 +1,9 @@
+#include "net/WebSocketSession.hpp"
+
 #include <chrono>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <utility> // std::exchange is used by Boost.Asio 1.74.
 
 #include <boost/asio/awaitable.hpp>
@@ -13,7 +16,6 @@
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/beast/core/error.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
-#include <boost/beast/core/role.hpp>
 #include <boost/beast/core/tcp_stream.hpp>
 #include <boost/beast/http/field.hpp>
 #include <boost/beast/http/message.hpp>
@@ -23,11 +25,7 @@
 #include <boost/beast/http/string_body.hpp>
 #include <boost/beast/http/verb.hpp>
 #include <boost/beast/http/write.hpp>
-#include <boost/beast/websocket.hpp>
-#include <boost/beast/websocket/error.hpp>
-#include <boost/beast/websocket/impl/rfc6455.hpp>
-#include <boost/beast/websocket/stream.hpp>
-#include <boost/beast/websocket/stream_base.hpp>
+#include <boost/beast/websocket/rfc6455.hpp>
 #include <boost/system/error_code.hpp>
 
 namespace net = boost::asio;
@@ -35,59 +33,6 @@ namespace beast = boost::beast;
 namespace http = beast::http;
 namespace websocket = beast::websocket;
 using tcp = net::ip::tcp;
-
-net::awaitable<void> webSocketServe(
-    beast::tcp_stream&& stream,
-    http::request<http::string_body> request
-)
-{
-    stream.expires_never();
-
-    websocket::stream<beast::tcp_stream> ws(std::move(stream));
-
-    ws.set_option(websocket::stream_base::timeout::suggested(
-        beast::role_type::server
-    ));
-
-    ws.read_message_max(16 * 1024);
-
-    beast::error_code ec;
-    auto token = net::redirect_error(net::use_awaitable, ec);
-    if (ec)
-    {
-        co_return;
-    }
-    co_await ws.async_accept(request, token);
-
-    beast::flat_buffer buffer;
-
-    for (;;)
-    {
-        co_await ws.async_read(buffer, token);
-
-        if (ec == websocket::error::closed)
-        {
-            co_return;
-        }
-
-        if (ec)
-        {
-            co_return;
-        }
-
-        ws.text(ws.got_text());
-
-        co_await ws.async_write(buffer.data(), token);
-
-        if (ec)
-        {
-            std::cerr << "WebSocket write: " << ec.message() << '\n';
-            co_return;
-        }
-
-        buffer.consume(buffer.size());
-    }
-}
 
 net::awaitable<void> serve(tcp::socket socket)
 {
@@ -106,10 +51,6 @@ net::awaitable<void> serve(tcp::socket socket)
     }
 
     const auto& request = parser.get();
-    http::response<http::string_body> response;
-    response.version(request.version());
-    response.keep_alive(false);
-    response.set(http::field::content_type, "application/json");
     if (request.target() == "/ws" && websocket::is_upgrade(request))
     {
         if (buffer.size() != 0)
@@ -117,11 +58,24 @@ net::awaitable<void> serve(tcp::socket socket)
             co_return;
         }
 
-        co_await webSocketServe(std::move(stream), parser.release());
-
+        auto session = std::make_shared<WebSocketSession>(
+            std::move(stream)
+        );
+        try
+        {
+            co_await session->run(parser.release());
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << "WebSocket: " << error.what() << '\n';
+        }
         co_return;
     }
 
+    http::response<http::string_body> response;
+    response.version(request.version());
+    response.keep_alive(false);
+    response.set(http::field::content_type, "application/json");
     if (request.target() != "/health")
     {
         response.result(http::status::not_found);
@@ -185,7 +139,8 @@ int main()
             io,
             {net::ip::address_v4::loopback(), 8080}
         );
-        std::cout << "Listening on http://127.0.0.1:8080/health"
+        std::cout << "Listening on http://127.0.0.1:8080/health\n"
+                  << "WebSocket echo: ws://127.0.0.1:8080/ws"
                   << std::endl;
         net::co_spawn(
             io,

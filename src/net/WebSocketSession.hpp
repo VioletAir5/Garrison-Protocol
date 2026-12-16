@@ -1,9 +1,63 @@
+#pragma once
 
+#include <atomic>
 
-namespace http = boost::beast;
+#include <cstddef>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+// Boost.Asio 1.74 uses std::exchange in awaitable.hpp.
+#include <utility> // IWYU pragma: keep
+
+#include <boost/asio/awaitable.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/beast/core/flat_buffer.hpp>
+#include <boost/beast/core/tcp_stream.hpp>
+#include <boost/beast/http/message.hpp>
+#include <boost/beast/http/string_body.hpp>
+#include <boost/beast/websocket/stream.hpp>
+
+namespace net = boost::asio;
+namespace beast = boost::beast;
+namespace http = beast::http;
+namespace websocket = beast::websocket;
+using tcp = net::ip::tcp;
 
 class WebSocketSession
+    : public std::enable_shared_from_this<WebSocketSession>
 {
 public:
-    using Request = http::request<>
-}
+    using Request = http::request<http::string_body>;
+
+    static constexpr std::size_t MAX_QUEUE_SIZE = 128;
+    static constexpr std::size_t MAX_QUEUE_BYTES = 256 * 1024;
+    static constexpr std::size_t MAX_MESSAGE_BYTES = 16 * 1024;
+
+    explicit WebSocketSession(beast::tcp_stream stream);
+
+    net::awaitable<void> run(Request request);
+
+    void send(std::string&& message);
+
+private:
+    net::awaitable<void> readLoop();
+
+    net::awaitable<void> writeLoop();
+
+    void stop();
+
+private:
+    websocket::stream<beast::tcp_stream> m_ws;
+
+    beast::flat_buffer m_readBuffer;
+
+    std::vector<std::string> m_sendQueue;
+    std::size_t m_pendingBytes{0};
+    std::size_t m_pendingCount{0};
+
+    std::mutex m_writeLock;
+
+    bool m_writing{false};
+    std::atomic<bool> m_close{false};
+};

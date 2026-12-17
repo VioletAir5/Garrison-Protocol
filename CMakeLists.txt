@@ -5,6 +5,23 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(Boost CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+find_package(nlohmann_json 3.11 QUIET CONFIG)
+if(NOT nlohmann_json_FOUND)
+    include(FetchContent)
+    if(POLICY CMP0135)
+        cmake_policy(SET CMP0135 NEW)
+    endif()
+    FetchContent_Declare(nlohmann_json
+        URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.11.3
+        URL_HASH SHA256=0d8ef5af7f9794e3263480193c491549b2ba6cc74bb018906202ada498a79406
+    )
+    FetchContent_MakeAvailable(nlohmann_json)
+endif()
+
+add_library(garrison_protocol STATIC src/protocol/MessageDecoder.cpp)
+target_compile_features(garrison_protocol PUBLIC cxx_std_20)
+target_include_directories(garrison_protocol PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(garrison_protocol PUBLIC nlohmann_json::nlohmann_json)
 
 add_library(garrison_net STATIC src/net/WebSocketSession.cpp)
 target_compile_features(garrison_net PUBLIC cxx_std_20)
@@ -13,9 +30,16 @@ target_link_libraries(garrison_net PUBLIC Boost::headers)
 
 add_executable(room_service src/app/main.cpp)
 target_compile_features(room_service PRIVATE cxx_std_20)
-target_link_libraries(room_service PRIVATE Boost::headers Threads::Threads garrison_net)
+target_link_libraries(room_service PRIVATE Boost::headers Threads::Threads garrison_net garrison_protocol)
 
 
 add_executable(demo src/app/demo.cpp)
 target_compile_features(demo PRIVATE cxx_std_20)
 target_link_libraries(demo PRIVATE Boost::headers Threads::Threads)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(message_decoder_test tests/MessageDecoderTest.cpp)
+    target_link_libraries(message_decoder_test PRIVATE garrison_protocol)
+    add_test(NAME message_decoder COMMAND message_decoder_test)
+endif()

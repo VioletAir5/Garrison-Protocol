@@ -3,9 +3,11 @@
 #include <atomic>
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 // Boost.Asio 1.74 uses std::exchange in awaitable.hpp.
 #include <utility> // IWYU pragma: keep
@@ -28,6 +30,7 @@ class WebSocketSession
     : public std::enable_shared_from_this<WebSocketSession>
 {
 public:
+    using MessageHandler = std::function<std::string(std::string_view)>;
     using Request = http::request<http::string_body>;
 
     static constexpr std::size_t MAX_QUEUE_SIZE = 128;
@@ -36,12 +39,12 @@ public:
 
     explicit WebSocketSession(beast::tcp_stream stream);
 
-    net::awaitable<void> run(Request request);
+    net::awaitable<void> run(Request request, MessageHandler handler);
 
     void send(std::string&& message);
 
 private:
-    net::awaitable<void> readLoop();
+    net::awaitable<void> readLoop(const MessageHandler& handler);
 
     net::awaitable<void> writeLoop();
 

@@ -1,5 +1,6 @@
 """Run against a local room_service, including one started in a debugger."""
 
+import json
 import socket
 import unittest
 from http.client import HTTPConnection
@@ -14,7 +15,19 @@ def session():
     return connect(URL, open_timeout=5, close_timeout=3, compression=None)
 
 
+def ping(c, **extra):
+    return json.dumps({"t": "ping", "c": c, **extra}, ensure_ascii=False)
+
+
 class WebSocketTests(unittest.TestCase):
+    def check_pong(self, ws, c, rid=None):
+        msg = json.loads(ws.recv(timeout=5))
+        self.assertIsInstance(msg.pop("s"), int)
+        expected = {"t": "pong", "c": c}
+        if rid is not None:
+            expected["rid"] = rid
+        self.assertEqual(msg, expected)
+
     def test_http_routes(self):
         for method, path, expected in [
             ("GET", "/health", 200),
@@ -32,49 +45,70 @@ class WebSocketTests(unittest.TestCase):
                 finally:
                     client.close()
 
+    def test_bad_message_then_ping(self):
+        with session() as ws:
+            for text, rid in [
+                ("", None), ("{", None), ("[]", None),
+                ('{"t":"ping","c":1,"c":2}', None),
+                ('{"t":"ping","rid":0}', 0),
+                ('{"t":"ping","rid":"1","c":1}', None),
+                ('{"t":"unknown","rid":42}', 42),
+                ('{"t":"hello","name":"甲","token":"private","rid":7}', 7),
+            ]:
+                ws.send(text)
+                raw = ws.recv(timeout=5)
+                self.assertNotIn("private", raw)
+                msg = json.loads(raw)
+                self.assertEqual((msg["t"], msg["code"]), ("error", "BAD_MSG"))
+                if rid is None:
+                    self.assertNotIn("rid", msg)
+                else:
+                    self.assertEqual(msg["rid"], rid)
+            ws.send(ping(5, rid=0))
+            self.check_pong(ws, 5, 0)
+
     def test_text_and_fragments(self):
         with session() as ws:
             self.assertEqual(ws.response.status_code, 101)
-            for text in ["", "你好，RoomService 👋", '{"type":"ready"}']:
-                ws.send(text)
-                self.assertEqual(ws.recv(timeout=5), text)
-            ws.send(["one", "-", "message"])
-            self.assertEqual(ws.recv(timeout=5), "one-message")
+            text = ping(1.5, extra="你好，RoomService 👋")
+            ws.send([text[:2], text[2:12], text[12:]])
+            self.check_pong(ws, 1.5)
         self.assertEqual(ws.close_code, 1000)
 
     def test_two_clients_in_order(self):
         with session() as a, session() as b:
             for i in range(64):
-                a.send(f"A{i}")
-                b.send(f"B{i}")
+                a.send(ping(i, rid=i))
+                b.send(ping(i+100, rid=i))
             for i in range(64):
-                self.assertEqual(a.recv(timeout=5), f"A{i}")
-                self.assertEqual(b.recv(timeout=5), f"B{i}")
+                self.check_pong(a, i, i)
+                self.check_pong(b, i+100, i)
 
     def test_pending_limits_are_reusable(self):
-        # Cross both lifetime totals without ever having more than one pending.
+        # More than 256 KiB of small pong replies on one connection.
         with session() as ws:
-            for i in range(256):
-                text = f"{i}:" + "x" * 2048
-                ws.send(text)
-                self.assertEqual(ws.recv(timeout=5), text)
+            for start in range(0, 6144, 64):
+                for i in range(start, start + 64):
+                    ws.send(ping(i, rid=i))
+                for i in range(start, start + 64):
+                    self.check_pong(ws, i, i)
 
     def test_message_size_boundary(self):
         with session() as ws:
-            text = "x" * (16 * 1024)
+            text = ping(1).ljust(16 * 1024)
             ws.send(text)
-            self.assertEqual(ws.recv(timeout=5), text)
-            ws.send(text + "x")
+            self.check_pong(ws, 1)
+            ws.send(text + " ")
             with self.assertRaises(ConnectionClosed):
                 ws.recv(timeout=5)
             self.assertEqual(ws.close_code, 1009)
 
     def test_abrupt_disconnect_does_not_break_peer(self):
         with session() as active, session() as dropped:
-            dropped.send("leaving without a close frame")
+            dropped.send(ping(1))
             dropped.socket.shutdown(socket.SHUT_RDWR)
-            active.send("still here")
-            self.assertEqual(active.recv(timeout=5), "still here")
+            active.send(ping(2))
+            self.check_pong(active, 2)
 
     def test_binary_rejected_then_reconnect(self):
         with session() as ws:
@@ -83,8 +117,8 @@ class WebSocketTests(unittest.TestCase):
                 ws.recv(timeout=5)
             self.assertEqual(ws.close_code, 1003)
         with session() as ws:
-            ws.send("back")
-            self.assertEqual(ws.recv(timeout=5), "back")
+            ws.send(ping(3))
+            self.check_pong(ws, 3)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,9 @@ WebSocketSession::WebSocketSession(beast::tcp_stream stream)
     m_ws.read_message_max(MAX_MESSAGE_BYTES);
 }
 
-net::awaitable<void> WebSocketSession::run(Request request)
+net::awaitable<void> WebSocketSession::run(
+    Request request, MessageHandler handler
+)
 {
     beast::error_code ec;
     auto token = net::redirect_error(net::use_awaitable, ec);
@@ -40,7 +42,7 @@ net::awaitable<void> WebSocketSession::run(Request request)
 
     try
     {
-        co_await readLoop();
+        co_await readLoop(handler);
     }
     catch (...)
     {
@@ -110,7 +112,9 @@ void WebSocketSession::send(std::string&& message)
     );
 }
 
-net::awaitable<void> WebSocketSession::readLoop()
+net::awaitable<void> WebSocketSession::readLoop(
+    const MessageHandler& handler
+)
 {
     beast::error_code ec;
     auto token = net::redirect_error(net::use_awaitable, ec);
@@ -131,7 +135,8 @@ net::awaitable<void> WebSocketSession::readLoop()
         if (!m_ws.got_text())
         {
             co_await m_ws.async_close(
-                websocket::close_code::unknown_data, token
+                websocket::close_code::unknown_data,
+                token
             );
             co_return;
         }
@@ -142,7 +147,7 @@ net::awaitable<void> WebSocketSession::readLoop()
 
         m_readBuffer.consume(m_readBuffer.size());
 
-        send(std::move(message));
+        send(handler(message));
     }
 }
 
@@ -182,7 +187,8 @@ net::awaitable<void> WebSocketSession::writeLoop()
                 );
             }
 
-            // A message counts against the limit until its write completes.
+            // A message counts against the limit until its write
+            // completes.
             std::lock_guard<std::mutex> lock(m_writeLock);
             m_pendingBytes -= sendString.size();
             --m_pendingCount;
@@ -201,5 +207,5 @@ void WebSocketSession::stop()
 
     // Unblock the other coroutine if a read or write failed.
     beast::error_code ec;
-    beast::get_lowest_layer(m_ws).socket().close(ec);
+    auto _ = beast::get_lowest_layer(m_ws).socket().close(ec);
 }

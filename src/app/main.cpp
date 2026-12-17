@@ -1,10 +1,14 @@
 #include "net/WebSocketSession.hpp"
+#include "protocol/MessageDecoder.hpp"
 
 #include <chrono>
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <utility> // std::exchange is used by Boost.Asio 1.74.
+#include <variant>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -33,6 +37,41 @@ namespace beast = boost::beast;
 namespace http = beast::http;
 namespace websocket = beast::websocket;
 using tcp = net::ip::tcp;
+
+// First application handler. Session owns the I/O and send queue.
+std::string handleMessage(std::string_view text)
+{
+    auto result = protocol::MessageDecoder::decode(text);
+    const auto* message = std::get_if<protocol::Message>(&result);
+    const auto rid = message ? message->requestId
+                             : std::get<protocol::DecodeError>(result)
+                                   .requestId;
+
+    nlohmann::json reply;
+    if (message && message->type == "ping")
+    {
+        const auto now = std::chrono::system_clock::now();
+        const auto ms = std::chrono::duration_cast<
+            std::chrono::milliseconds>(now.time_since_epoch());
+        reply = {
+            {"t", "pong"},
+            {"c", message->fields.at("c")},
+            {"s", ms.count()}};
+    }
+    else
+    {
+        reply = {
+            {"t", "error"},
+            {"code", protocol::DecodeError::code},
+            {"msg",
+             message ? "unsupported request" : "invalid message"}};
+    }
+    if (rid)
+    {
+        reply["rid"] = *rid;
+    }
+    return reply.dump();
+}
 
 net::awaitable<void> serve(tcp::socket socket)
 {
@@ -63,7 +102,7 @@ net::awaitable<void> serve(tcp::socket socket)
         );
         try
         {
-            co_await session->run(parser.release());
+            co_await session->run(parser.release(), handleMessage);
         }
         catch (const std::exception& error)
         {
@@ -140,7 +179,7 @@ int main()
             {net::ip::address_v4::loopback(), 8080}
         );
         std::cout << "Listening on http://127.0.0.1:8080/health\n"
-                  << "WebSocket echo: ws://127.0.0.1:8080/ws"
+                  << "WebSocket: ws://127.0.0.1:8080/ws"
                   << std::endl;
         net::co_spawn(
             io,

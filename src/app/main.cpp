@@ -1,14 +1,13 @@
+#include "app/Routes.hpp"
 #include "net/WebSocketSession.hpp"
-#include "protocol/MessageDecoder.hpp"
 
 #include <chrono>
+#include <cstdlib>
 #include <exception>
-#include <iostream>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <utility> // std::exchange is used by Boost.Asio 1.74.
-#include <variant>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -31,6 +30,8 @@
 #include <boost/beast/http/write.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
 #include <boost/system/error_code.hpp>
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
 
 namespace net = boost::asio;
 namespace beast = boost::beast;
@@ -38,42 +39,9 @@ namespace http = beast::http;
 namespace websocket = beast::websocket;
 using tcp = net::ip::tcp;
 
-// First application handler. Session owns the I/O and send queue.
-std::string handleMessage(std::string_view text)
-{
-    auto result = protocol::MessageDecoder::decode(text);
-    const auto* message = std::get_if<protocol::Message>(&result);
-    const auto rid = message ? message->requestId
-                             : std::get<protocol::DecodeError>(result)
-                                   .requestId;
-
-    nlohmann::json reply;
-    if (message && message->type == "ping")
-    {
-        const auto now = std::chrono::system_clock::now();
-        const auto ms = std::chrono::duration_cast<
-            std::chrono::milliseconds>(now.time_since_epoch());
-        reply = {
-            {"t", "pong"},
-            {"c", message->fields.at("c")},
-            {"s", ms.count()}};
-    }
-    else
-    {
-        reply = {
-            {"t", "error"},
-            {"code", protocol::DecodeError::code},
-            {"msg",
-             message ? "unsupported request" : "invalid message"}};
-    }
-    if (rid)
-    {
-        reply["rid"] = *rid;
-    }
-    return reply.dump();
-}
-
-net::awaitable<void> serve(tcp::socket socket)
+net::awaitable<void> serve(
+    tcp::socket socket, const app::MessageRouter& router
+)
 {
     beast::tcp_stream stream(std::move(socket));
     beast::flat_buffer buffer;
@@ -102,11 +70,19 @@ net::awaitable<void> serve(tcp::socket socket)
         );
         try
         {
-            co_await session->run(parser.release(), handleMessage);
+            // Keep the binding local to this connection across reads.
+            app::SessionContext context;
+            co_await session->run(
+                parser.release(),
+                [&router, &context](std::string_view text)
+                {
+                    return router.route(text, context);
+                }
+            );
         }
         catch (const std::exception& error)
         {
-            std::cerr << "WebSocket: " << error.what() << '\n';
+            spdlog::warn("WebSocket: {}", error.what());
         }
         co_return;
     }
@@ -142,12 +118,13 @@ net::awaitable<void> serve(tcp::socket socket)
 
     if (stream.socket().shutdown(tcp::socket::shutdown_send, ec))
     {
-        std::cerr << "RoomService: shutdown: " << ec.message()
-                  << '\n';
+        spdlog::warn("RoomService: shutdown: {}", ec.message());
     }
 }
 
-net::awaitable<void> listen(tcp::acceptor& acceptor)
+net::awaitable<void> listen(
+    tcp::acceptor& acceptor, const app::MessageRouter& router
+)
 {
     for (;;)
     {
@@ -163,7 +140,7 @@ net::awaitable<void> listen(tcp::acceptor& acceptor)
 
         net::co_spawn(
             acceptor.get_executor(),
-            serve(std::move(socket)),
+            serve(std::move(socket), router),
             net::detached
         );
     }
@@ -173,17 +150,25 @@ int main()
 {
     try
     {
+        // Keep startup on stdout and runtime diagnostics on stderr.
+        spdlog::set_default_logger(spdlog::stderr_color_mt("room_service"));
+        const auto startup = spdlog::stdout_color_mt("startup");
+        spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [tid %t] %v");
+
+        const auto* log = std::getenv("GARRISON_LOG_MESSAGES");
+        const auto router = app::makeRouter(
+            {}, log && std::string_view(log) == "1"
+        );
         net::io_context io;
         tcp::acceptor acceptor(
             io,
             {net::ip::address_v4::loopback(), 8080}
         );
-        std::cout << "Listening on http://127.0.0.1:8080/health\n"
-                  << "WebSocket: ws://127.0.0.1:8080/ws"
-                  << std::endl;
+        startup->info("Listening on http://127.0.0.1:8080/health");
+        startup->info("WebSocket: ws://127.0.0.1:8080/ws");
         net::co_spawn(
             io,
-            listen(acceptor),
+            listen(acceptor, router),
             [](std::exception_ptr error)
             {
                 if (error)
@@ -196,7 +181,7 @@ int main()
     }
     catch (const std::exception& error)
     {
-        std::cerr << "RoomService: " << error.what() << '\n';
+        spdlog::error("RoomService: {}", error.what());
         return 1;
     }
 }

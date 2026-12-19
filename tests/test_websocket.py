@@ -67,6 +67,25 @@ class WebSocketTests(unittest.TestCase):
             ws.send(ping(5, rid=0))
             self.check_pong(ws, 5, 0)
 
+    def test_routing_guards_and_recovery(self):
+        with session() as ws, session() as other:
+            # No real identity provider yet. Neither a client-supplied identity
+            # nor a successful ping may unlock the protected handlers.
+            for frame, reason in [
+                ({"t": "room.join", "code": "A!23"}, "invalid message"),
+                ({"t": "room.join", "code": "A123", "playerId": "forged"}, "hello required"),
+                ({"t": "hello", "name": "甲"}, "unsupported request"),
+                ({"t": "state.resync"}, "hello required"),
+            ]:
+                ws.send(json.dumps({**frame, "rid": 0}))
+                other.send(ping(42, rid=0))
+                self.assertEqual(json.loads(ws.recv(timeout=5)), {
+                    "t": "error", "code": "BAD_MSG", "msg": reason, "rid": 0
+                })
+                self.check_pong(other, 42, 0)
+            ws.send(ping(3))
+            self.check_pong(ws, 3)
+
     def test_text_and_fragments(self):
         with session() as ws:
             self.assertEqual(ws.response.status_code, 101)

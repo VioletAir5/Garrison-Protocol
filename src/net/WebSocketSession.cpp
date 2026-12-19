@@ -27,9 +27,8 @@ WebSocketSession::WebSocketSession(beast::tcp_stream stream)
     m_ws.read_message_max(MAX_MESSAGE_BYTES);
 }
 
-net::awaitable<void> WebSocketSession::run(
-    Request request, MessageHandler handler
-)
+net::awaitable<void>
+WebSocketSession::run(Request request, MessageHandler handler)
 {
     beast::error_code ec;
     auto token = net::redirect_error(net::use_awaitable, ec);
@@ -112,9 +111,8 @@ void WebSocketSession::send(std::string&& message)
     );
 }
 
-net::awaitable<void> WebSocketSession::readLoop(
-    const MessageHandler& handler
-)
+net::awaitable<void>
+WebSocketSession::readLoop(const MessageHandler& handler)
 {
     beast::error_code ec;
     auto token = net::redirect_error(net::use_awaitable, ec);
@@ -147,7 +145,10 @@ net::awaitable<void> WebSocketSession::readLoop(
 
         m_readBuffer.consume(m_readBuffer.size());
 
-        send(handler(message));
+        if (auto reply = handler(message))
+        {
+            send(std::move(*reply));
+        }
     }
 }
 

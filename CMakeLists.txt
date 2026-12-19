@@ -5,6 +5,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(Boost CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+find_package(spdlog CONFIG REQUIRED)
 find_package(nlohmann_json 3.11 QUIET CONFIG)
 if(NOT nlohmann_json_FOUND)
     include(FetchContent)
@@ -28,9 +29,18 @@ target_compile_features(garrison_net PUBLIC cxx_std_20)
 target_include_directories(garrison_net PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(garrison_net PUBLIC Boost::headers)
 
+add_library(garrison_router STATIC
+    src/app/MessageContext.cpp
+    src/app/MessageRouter.cpp
+    src/app/Routes.cpp
+)
+target_link_libraries(garrison_router PUBLIC garrison_protocol PRIVATE spdlog::spdlog)
+
 add_executable(room_service src/app/main.cpp)
 target_compile_features(room_service PRIVATE cxx_std_20)
-target_link_libraries(room_service PRIVATE Boost::headers Threads::Threads garrison_net garrison_protocol)
+target_link_libraries(room_service PRIVATE
+    Boost::headers Threads::Threads garrison_net garrison_router spdlog::spdlog
+)
 
 
 add_executable(demo src/app/demo.cpp)
@@ -42,4 +52,8 @@ if(BUILD_TESTING)
     add_executable(message_decoder_test tests/MessageDecoderTest.cpp)
     target_link_libraries(message_decoder_test PRIVATE garrison_protocol)
     add_test(NAME message_decoder COMMAND message_decoder_test)
+
+    add_executable(message_router_test tests/MessageRouterTest.cpp)
+    target_link_libraries(message_router_test PRIVATE garrison_router)
+    add_test(NAME message_router COMMAND message_router_test)
 endif()

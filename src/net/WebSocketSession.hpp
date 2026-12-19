@@ -1,11 +1,11 @@
 #pragma once
 
 #include <atomic>
-
 #include <cstddef>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,7 +30,8 @@ class WebSocketSession
     : public std::enable_shared_from_this<WebSocketSession>
 {
 public:
-    using MessageHandler = std::function<std::string(std::string_view)>;
+    using MessageHandler = std::function<
+        std::optional<std::string>(std::string_view)>;
     using Request = http::request<http::string_body>;
 
     static constexpr std::size_t MAX_QUEUE_SIZE = 128;

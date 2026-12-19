@@ -1,0 +1,382 @@
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "app/Routes.hpp"
+
+namespace
+{
+using app::MessageRouter;
+using app::SessionContext;
+using Json = nlohmann::json;
+using app::MessageContext;
+using protocol::CommandPolicy;
+
+void check(bool ok, const char* reason)
+{
+    if (!ok)
+        throw std::runtime_error(reason);
+}
+
+Json request(
+    const MessageRouter& router,
+    const SessionContext& peer,
+    std::string_view frame
+)
+{
+    auto reply = router.route(frame, peer);
+    check(reply.has_value(), "missing response");
+    return Json::parse(*reply);
+}
+
+constexpr auto join =
+    R"({"t":"room.join","rid":0,"code":"a7k2","playerId":"fake"})";
+constexpr auto ready =
+    R"({"t":"g.ready","rid":6,"ready":true,"gp":{"roomId":"r","round":1,"commandId":"a"}})";
+constexpr auto chat =
+    R"({"t":"gp.chat.send","rid":7,"text":"你好","gp":{"roomId":"r","commandId":"b"}})";
+
+void dispatchByType()
+{
+    int calls = 0;
+    // Probe which handler ran, without creating rooms or
+    // authenticating clients.
+    const auto probe = [&](std::string group)
+    {
+        return [&, group](MessageContext& ctx)
+        {
+            ++calls;
+            const auto& msg = ctx.message();
+            ctx.reply(
+                {{"t", "ok"},
+                 {"rid", 999},
+                 {"group", group},
+                 {"type", msg.type},
+                 {"player", ctx.session().playerId},
+                 {"fields", msg.fields}}
+            );
+        };
+    };
+    const auto router = app::makeRouter(
+        {.hello = probe("hello"),
+         .createRoom = probe("room.create"),
+         .joinRoom = probe("room.join"),
+         .leaveRoom = probe("room.leave"),
+         .spectate = probe("room.spectate"),
+         .resync = probe("resync"),
+         .ready = probe("ready"),
+         .increment = probe("inc"),
+         .sendChat = probe("chat")}
+    );
+
+    const SessionContext guest;
+    const SessionContext legacy{"p1"};
+    const SessionContext full{
+        "p2",
+        CommandPolicy::Required,
+        true,
+        true,
+        true};
+    auto pong = request(router, guest, R"({"t":"ping","c":123})");
+    check(
+        pong.at("t") == "pong" && pong.at("c") == 123 &&
+            !pong.contains("rid"),
+        "anonymous ping"
+    );
+    check(
+        request(router, guest, R"({"t":"hello","rid":1,"name":"A"})")
+                .at("group") == "hello",
+        "hello"
+    );
+    auto joined = request(router, legacy, join);
+    check(
+        joined.at("group") == "room.join" &&
+            joined.at("player") == "p1" && joined.at("rid") == 0 &&
+            joined.at("fields") == Json{{"code", "A7K2"}},
+        "binding, normalized fields, rid"
+    );
+    for (auto frame :
+         {R"({"t":"room.create","mode":"coop","rid":1})",
+          R"({"t":"room.spectate","code":"Z123","rid":2})",
+          R"({"t":"room.leave","rid":3})"})
+        check(
+            request(router, legacy, frame).at("group") ==
+                Json::parse(frame).at("t"),
+            "room dispatch"
+        );
+    check(
+        request(router, full, ready).at("group") == "ready",
+        "ready"
+    );
+    check(
+        request(
+            router,
+            full,
+            R"({"t":"gp.counter.inc","rid":8,"gp":{"commandId":"x","roomId":"r","round":2}})"
+        )
+                .at("group") == "inc",
+        "inc"
+    );
+    check(request(router, full, chat).at("group") == "chat", "chat");
+    check(
+        request(router, full, R"({"t":"state.resync","rid":4})")
+                .at("group") == "resync",
+        "resync"
+    );
+    check(
+        !router.route(R"({"t":"room.leave"})", legacy),
+        "rid-less ok must not send a frame"
+    );
+    check(calls == 10, "exactly one handler per valid request");
+
+    const SessionContext partial{
+        "p3",
+        CommandPolicy::Required,
+        true,
+        false,
+        true};
+    for (auto result :
+         {request(router, guest, join),
+          request(router, full, join),
+          request(router, partial, ready),
+          request(router, legacy, chat),
+          request(router, full, "{"),
+          request(router, full, R"({"t":"room.unknown","rid":9})")})
+        check(result.at("code") == "BAD_MSG", "rejection");
+    check(calls == 10, "rejected messages reached handlers");
+}
+
+void errors()
+{
+    app::RouteHandlers handlers;
+    handlers.joinRoom = [](MessageContext&)
+    { throw std::runtime_error("secret"); };
+    handlers.leaveRoom = [](MessageContext& ctx)
+    {
+        ctx.reply(
+            {{"t", "error"}, {"code", "NOT_IN_ROOM"}, {"rid", 88}}
+        );
+    };
+    const auto router = app::makeRouter(handlers);
+    SessionContext peer{"p1"};
+    auto failed = request(router, peer, join);
+    check(
+        failed.at("code") == "INTERNAL" && failed.at("rid") == 0 &&
+            failed.dump().find("secret") == std::string::npos,
+        "handler exception"
+    );
+    auto denied = request(router, peer, R"({"t":"room.leave"})");
+    check(
+        denied.at("code") == "NOT_IN_ROOM" && !denied.contains("rid"),
+        "rid-less error"
+    );
+    auto missing = request(
+        router,
+        peer,
+        R"({"t":"state.resync","rid":2})"
+    );
+    check(
+        missing.at("code") == "BAD_MSG" && missing.at("rid") == 2,
+        "missing handler"
+    );
+}
+
+void middlewareOrder()
+{
+    MessageRouter router;
+    std::string trace;
+    auto around = [&](char before, char after)
+    {
+        return [&, before, after](MessageContext& ctx)
+        {
+            trace += before;
+            ctx.next();
+            trace += after;
+        };
+    };
+
+    router.use(around('A', 'a'));
+    auto auth = router.group("");
+    auth.use(around('B', 'b'));
+    auto room = auth.group("room");
+    room.use(around('C', 'c'));
+    room.on(
+        "join",
+        [&](MessageContext& ctx)
+        {
+            trace += 'J';
+            ctx.reply({{"t", "ok"}});
+        }
+    );
+    // Registration snapshots: a later use() cannot alter existing
+    // chains.
+    room.use(around('D', 'd'));
+    room.on(
+        "leave",
+        [&](MessageContext& ctx)
+        {
+            trace += 'L';
+            ctx.reply({{"t", "ok"}});
+        }
+    );
+    auth.group("state").on(
+        "resync",
+        [&](MessageContext& ctx)
+        {
+            trace += 'S';
+            ctx.reply({{"t", "ok"}});
+        }
+    );
+    router.on(
+        "ping",
+        [&](MessageContext& ctx)
+        {
+            trace += 'P';
+            ctx.reply({{"t", "pong"}});
+        }
+    );
+
+    SessionContext peer{"p"};
+    request(router, peer, join);
+    check(
+        trace == "ABCJcba",
+        "onion order and registration snapshot"
+    );
+    trace.clear();
+    request(router, peer, R"({"t":"room.leave","rid":1})");
+    check(trace == "ABCDLdcba", "later middleware");
+    trace.clear();
+    request(router, peer, R"({"t":"state.resync","rid":2})");
+    check(trace == "ABSba", "sibling isolation");
+    trace.clear();
+    request(router, peer, R"({"t":"ping","c":1})");
+    check(trace == "APa", "public route isolation");
+}
+
+void abortAndIsolation()
+{
+    MessageRouter router;
+    int reached = 0;
+    int after = 0;
+    router.use(
+        [&](MessageContext& ctx)
+        {
+            ctx.next();
+            ++after;
+        }
+    );
+    router.use(
+        [](MessageContext& ctx)
+        {
+            if (ctx.session().playerId.empty())
+            {
+                ctx.abortWithError("BAD_MSG", "denied");
+                ctx.next();
+            }
+            // As in Gin, a plain return allows pending handlers to
+            // run.
+        }
+    );
+    router.on(
+        "room.join",
+        [&](MessageContext& ctx)
+        {
+            ++reached;
+            ctx.reply({{"t", "ok"}});
+        }
+    );
+    auto denied = request(router, {}, join);
+    check(
+        denied.at("msg") == "denied" && reached == 0 && after == 1,
+        "abort must still unwind"
+    );
+    auto ok = request(router, SessionContext{"p"}, join);
+    check(
+        ok.at("t") == "ok" && reached == 1 && after == 2,
+        "abort must stay local"
+    );
+
+    MessageRouter silent;
+    silent.use([](MessageContext& ctx) { ctx.abort(); });
+    silent.on("room.join", [&](MessageContext&) { ++reached; });
+    check(!silent.route(join, {}) && reached == 1, "silent abort");
+}
+
+void registrationAndErrors()
+{
+    MessageRouter router;
+    auto room = router.group("room");
+    room.on(
+        "join",
+        [](MessageContext& ctx) {
+            ctx.reply({{"t", "ok"}});
+        }
+    );
+    bool duplicate = false;
+    try
+    {
+        router.on("room.join", [](MessageContext&) {});
+    }
+    catch (const std::logic_error&)
+    {
+        duplicate = true;
+    }
+    check(
+        duplicate && request(router, {}, join).at("t") == "ok",
+        "duplicate route replaced original"
+    );
+    bool invalid = false;
+    try
+    {
+        room.use({});
+    }
+    catch (const std::invalid_argument&)
+    {
+        invalid = true;
+    }
+    check(invalid, "empty middleware");
+    check(
+        request(router, {}, R"({"t":"ping","c":1})").at("msg") ==
+            "unsupported request",
+        "unregistered type"
+    );
+    router.on(
+        "ping",
+        [](MessageContext& ctx)
+        {
+            ctx.reply({{"t", "pong"}});
+            ctx.reply({{"t", "pong"}});
+        }
+    );
+    check(
+        request(router, {}, R"({"t":"ping","c":1})").at("code") ==
+            "INTERNAL",
+        "double reply"
+    );
+    router.on("hello", [](MessageContext&) {});
+    check(
+        request(router, {}, R"({"t":"hello","name":"A"})")
+                .at("code") == "INTERNAL",
+        "missing reply"
+    );
+}
+} // namespace
+
+int main()
+{
+    try
+    {
+        dispatchByType();
+        errors();
+        middlewareOrder();
+        abortAndIsolation();
+        registrationAndErrors();
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

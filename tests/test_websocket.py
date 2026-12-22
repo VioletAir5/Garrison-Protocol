@@ -69,12 +69,10 @@ class WebSocketTests(unittest.TestCase):
 
     def test_routing_guards_and_recovery(self):
         with session() as ws, session() as other:
-            # No real identity provider yet. Neither a client-supplied identity
-            # nor a successful ping may unlock the protected handlers.
+            # A client-supplied identity cannot unlock protected handlers.
             for frame, reason in [
                 ({"t": "room.join", "code": "A!23"}, "invalid message"),
                 ({"t": "room.join", "code": "A123", "playerId": "forged"}, "hello required"),
-                ({"t": "hello", "name": "甲"}, "unsupported request"),
                 ({"t": "state.resync"}, "hello required"),
             ]:
                 ws.send(json.dumps({**frame, "rid": 0}))
@@ -85,6 +83,63 @@ class WebSocketTests(unittest.TestCase):
                 self.check_pong(other, 42, 0)
             ws.send(ping(3))
             self.check_pong(ws, 3)
+
+    def request(self, ws, kind="hello", **fields):
+        ws.send(json.dumps({"t": kind, **fields}))
+        reply = json.loads(ws.recv(timeout=5))
+        self.assertEqual(reply.get("rid"), fields.get("rid"))
+        return reply
+
+    def test_hello_and_identity_isolation(self):
+        with session() as a, session() as b:
+            first = self.request(a, name="甲", rid=0, playerId="forged",
+                                 gp={"caps": ["cmd.v1", "future.v1"]})
+            self.assertEqual(first["t"], "welcome")
+            self.assertFalse(first["resumed"])
+            self.assertEqual(first["name"], "甲")
+            self.assertEqual(first["version"], 1)
+            self.assertEqual(first["gp"]["caps"], [])
+            self.assertIsInstance(first["serverNow"], int)
+            self.assertNotEqual(first["playerId"], "forged")
+            self.assertRegex(first["token"], r"^[0-9a-f]{64}$")
+            self.assertEqual(self.request(a, name="乙")["msg"], "already authenticated")
+            self.assertEqual(self.request(b, "state.resync")["msg"], "hello required")
+            second = self.request(b, name="甲")
+            self.assertNotEqual(first["playerId"], second["playerId"])
+            self.assertNotEqual(first["token"], second["token"])
+            # Auth passed. No room handler is installed yet.
+            self.assertEqual(self.request(a, "state.resync")["msg"], "unsupported request")
+
+    def test_resume_after_disconnect(self):
+        with session() as a:
+            first = self.request(a, name="甲")
+        with session() as b:
+            restored = self.request(b, name="乙", token=first["token"], noReplace=True, rid=4)
+            self.assertEqual(restored["t"], "welcome")
+            self.assertTrue(restored["resumed"])
+            self.assertEqual(restored["playerId"], first["playerId"])
+            self.assertEqual(restored["name"], "甲")
+
+    def test_takeover_and_late_close(self):
+        with session() as a, session() as b:
+            first = self.request(a, name="甲")
+            token = first["token"]
+            for options in [{"noReplace": True}, {"gp": {"roomId": "wrong"}}, {"claimAt": 1}]:
+                result = self.request(b, name="乙", token=token, **options)
+                self.assertEqual(result["t"], "error")
+                self.assertNotIn(token, json.dumps(result))
+                self.assertEqual(self.request(b, "state.resync")["msg"], "hello required")
+                self.assertEqual(self.request(a, "state.resync")["msg"], "unsupported request")
+            restored = self.request(b, name="乙", token=token)
+            self.assertTrue(restored["resumed"])
+            self.assertEqual(restored["playerId"], first["playerId"])
+            self.assertEqual(self.request(a, "room.join", code="A123")["msg"], "session replaced")
+            self.assertEqual(self.request(a, name="甲", token=token)["msg"], "already authenticated")
+            a.close()
+            self.assertEqual(self.request(b, "state.resync")["msg"], "unsupported request")
+            with session() as c:
+                self.assertEqual(self.request(c, name="丙", token=token, noReplace=True)["msg"],
+                                 "resume rejected")
 
     def test_text_and_fragments(self):
         with session() as ws:

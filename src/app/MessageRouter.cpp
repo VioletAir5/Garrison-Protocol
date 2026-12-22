@@ -99,7 +99,7 @@ void MessageRouter::on(std::string type, Handler handler)
 }
 
 std::optional<std::string> MessageRouter::route(
-    std::string_view text, const SessionContext& session
+    std::string_view text, SessionContext& session
 ) const
 {
     auto result = protocol::MessageDecoder::decode(

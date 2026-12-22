@@ -39,7 +39,7 @@ public:
     [[nodiscard]] RouterGroup group(std::string prefix) &;
 
     [[nodiscard]] std::optional<std::string>
-    route(std::string_view text, const SessionContext& session) const;
+    route(std::string_view text, SessionContext& session) const;
 
 private:
     friend class RouterGroup;

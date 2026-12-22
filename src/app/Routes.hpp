@@ -2,8 +2,16 @@
 
 #include "app/MessageRouter.hpp"
 
+namespace session
+{
+class SessionManager;
+}
+
 namespace app
 {
+[[nodiscard]] Handler
+makeHelloHandler(session::SessionManager& sessions);
+
 // Bind individual operations as their business modules become
 // available.
 struct RouteHandlers

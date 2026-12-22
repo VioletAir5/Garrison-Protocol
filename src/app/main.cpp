@@ -1,5 +1,6 @@
 #include "app/Routes.hpp"
 #include "net/WebSocketSession.hpp"
+#include "session/SessionManager.hpp"
 
 #include <chrono>
 #include <cstdlib>
@@ -16,6 +17,8 @@
 #include <boost/asio/ip/address_v4.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/beast/core/error.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
@@ -68,10 +71,10 @@ net::awaitable<void> serve(
         auto session = std::make_shared<WebSocketSession>(
             std::move(stream)
         );
+        app::SessionContext context;
+        context.connection = session;
         try
         {
-            // Keep the binding local to this connection across reads.
-            app::SessionContext context;
             co_await session->run(
                 parser.release(),
                 [&router, &context](std::string_view text)
@@ -84,6 +87,7 @@ net::awaitable<void> serve(
         {
             spdlog::warn("WebSocket: {}", error.what());
         }
+        context.disconnect();
         co_return;
     }
 
@@ -146,6 +150,17 @@ net::awaitable<void> listen(
     }
 }
 
+net::awaitable<void> cleanupSessions(session::SessionManager& sessions)
+{
+    net::steady_timer timer(co_await net::this_coro::executor);
+    for (;;)
+    {
+        timer.expires_after(std::chrono::seconds(5));
+        co_await timer.async_wait(net::use_awaitable);
+        sessions.cleanupExpired(session::PlayerSession::Clock::now());
+    }
+}
+
 int main()
 {
     try
@@ -156,8 +171,11 @@ int main()
         spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [tid %t] %v");
 
         const auto* log = std::getenv("GARRISON_LOG_MESSAGES");
+        // Sessions, routing and cleanup all run on this one io thread.
+        session::SessionManager sessions;
         const auto router = app::makeRouter(
-            {}, log && std::string_view(log) == "1"
+            {.hello = app::makeHelloHandler(sessions)},
+            log && std::string_view(log) == "1"
         );
         net::io_context io;
         tcp::acceptor acceptor(
@@ -177,6 +195,7 @@ int main()
                 }
             }
         );
+        net::co_spawn(io, cleanupSessions(sessions), net::detached);
         io.run();
     }
     catch (const std::exception& error)

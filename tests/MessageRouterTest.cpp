@@ -1,10 +1,17 @@
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
+
+#include <boost/asio/io_context.hpp>
+
+#include "net/WebSocketSession.hpp"
 
 #include "app/Routes.hpp"
+#include "session/SessionManager.hpp"
 
 namespace
 {
@@ -22,7 +29,7 @@ void check(bool ok, const char* reason)
 
 Json request(
     const MessageRouter& router,
-    const SessionContext& peer,
+    SessionContext peer,
     std::string_view frame
 )
 {
@@ -37,6 +44,31 @@ constexpr auto ready =
     R"({"t":"g.ready","rid":6,"ready":true,"gp":{"roomId":"r","round":1,"commandId":"a"}})";
 constexpr auto chat =
     R"({"t":"gp.chat.send","rid":7,"text":"你好","gp":{"roomId":"r","commandId":"b"}})";
+
+// Keep real bindings alive while testing routing without network I/O.
+struct Peers
+{
+    net::io_context io;
+    session::SessionManager players;
+    std::vector<session::PlayerSession::Connection> connections;
+
+    SessionContext bind(SessionContext peer)
+    {
+        auto connection = std::make_shared<WebSocketSession>(
+            beast::tcp_stream(io)
+        );
+        connections.push_back(connection);
+        auto player = players.create(
+            peer.playerId,
+            "test",
+            "token-" + peer.playerId
+        );
+        peer.epoch = player->bind(connection);
+        peer.player = player;
+        peer.connection = connection;
+        return peer;
+    }
+};
 
 void dispatchByType()
 {
@@ -72,13 +104,11 @@ void dispatchByType()
     );
 
     const SessionContext guest;
-    const SessionContext legacy{"p1"};
-    const SessionContext full{
-        "p2",
-        CommandPolicy::Required,
-        true,
-        true,
-        true};
+    Peers peers;
+    auto legacy = peers.bind({"p1"});
+    const auto full = peers.bind(
+        {"p2", CommandPolicy::Required, true, true, true}
+    );
     auto pong = request(router, guest, R"({"t":"ping","c":123})");
     check(
         pong.at("t") == "pong" && pong.at("c") == 123 &&
@@ -131,12 +161,9 @@ void dispatchByType()
     );
     check(calls == 10, "exactly one handler per valid request");
 
-    const SessionContext partial{
-        "p3",
-        CommandPolicy::Required,
-        true,
-        false,
-        true};
+    const auto partial = peers.bind(
+        {"p3", CommandPolicy::Required, true, false, true}
+    );
     for (auto result :
          {request(router, guest, join),
           request(router, full, join),
@@ -145,6 +172,11 @@ void dispatchByType()
           request(router, full, "{"),
           request(router, full, R"({"t":"room.unknown","rid":9})")})
         check(result.at("code") == "BAD_MSG", "rejection");
+    check(
+        request(router, SessionContext{"p1"}, join).at("msg") ==
+            "session replaced",
+        "id alone must not authorize"
+    );
     check(calls == 10, "rejected messages reached handlers");
 }
 
@@ -160,7 +192,8 @@ void errors()
         );
     };
     const auto router = app::makeRouter(handlers);
-    SessionContext peer{"p1"};
+    Peers peers;
+    auto peer = peers.bind({"p1"});
     auto failed = request(router, peer, join);
     check(
         failed.at("code") == "INTERNAL" && failed.at("rid") == 0 &&
@@ -301,7 +334,8 @@ void abortAndIsolation()
     MessageRouter silent;
     silent.use([](MessageContext& ctx) { ctx.abort(); });
     silent.on("room.join", [&](MessageContext&) { ++reached; });
-    check(!silent.route(join, {}) && reached == 1, "silent abort");
+    SessionContext guest;
+    check(!silent.route(join, guest) && reached == 1, "silent abort");
 }
 
 void registrationAndErrors()

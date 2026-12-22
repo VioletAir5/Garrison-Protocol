@@ -29,12 +29,20 @@ target_compile_features(garrison_net PUBLIC cxx_std_20)
 target_include_directories(garrison_net PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(garrison_net PUBLIC Boost::headers)
 
+add_library(garrison_session STATIC
+    src/session/PlayerSession.cpp
+    src/session/SessionManager.cpp
+)
+target_compile_features(garrison_session PUBLIC cxx_std_20)
+target_include_directories(garrison_session PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
 add_library(garrison_router STATIC
     src/app/MessageContext.cpp
     src/app/MessageRouter.cpp
     src/app/Routes.cpp
+    src/app/Hello.cpp
 )
-target_link_libraries(garrison_router PUBLIC garrison_protocol PRIVATE spdlog::spdlog)
+target_link_libraries(garrison_router PUBLIC garrison_protocol garrison_session PRIVATE spdlog::spdlog)
 
 add_executable(room_service src/app/main.cpp)
 target_compile_features(room_service PRIVATE cxx_std_20)
@@ -49,11 +57,15 @@ target_link_libraries(demo PRIVATE Boost::headers Threads::Threads)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(session_test tests/SessionTest.cpp)
+    target_link_libraries(session_test PRIVATE garrison_session garrison_net Threads::Threads)
+    add_test(NAME session COMMAND session_test)
+
     add_executable(message_decoder_test tests/MessageDecoderTest.cpp)
     target_link_libraries(message_decoder_test PRIVATE garrison_protocol)
     add_test(NAME message_decoder COMMAND message_decoder_test)
 
     add_executable(message_router_test tests/MessageRouterTest.cpp)
-    target_link_libraries(message_router_test PRIVATE garrison_router)
+    target_link_libraries(message_router_test PRIVATE garrison_router garrison_net Threads::Threads)
     add_test(NAME message_router COMMAND message_router_test)
 endif()

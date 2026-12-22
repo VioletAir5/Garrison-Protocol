@@ -5,9 +5,32 @@
 
 namespace app
 {
+void SessionContext::disconnect()
+{
+    if (auto current = player.lock())
+        (void)current->disconnect(
+            epoch,
+            session::PlayerSession::Clock::now()
+        );
+}
+
+void MessageContext::bindPlayer(
+    const std::shared_ptr<session::PlayerSession>& player
+)
+{
+    if (m_message.type != "hello" || !m_session.playerId.empty() ||
+        !player || !player->isCurrent(player->epoch()) ||
+        player->connection() != m_session.connection.lock())
+        throw std::logic_error("invalid session binding");
+
+    m_session.playerId = player->playerId();
+    m_session.player = player;
+    m_session.epoch = player->epoch();
+}
+
 MessageContext::MessageContext(
     const protocol::Message& message,
-    const SessionContext& session,
+    SessionContext& session,
     const HandlerChain& chain
 )
     : m_message(message)

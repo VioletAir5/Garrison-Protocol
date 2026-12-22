@@ -41,6 +41,12 @@ void requireAuth(MessageContext& ctx)
 {
     if (ctx.session().playerId.empty())
         return ctx.abortWithError("BAD_MSG", "hello required");
+    const auto& peer = ctx.session();
+    auto player = peer.player.lock();
+    if (!player || player->playerId() != peer.playerId ||
+        !player->isCurrent(peer.epoch) ||
+        player->connection() != peer.connection.lock())
+        return ctx.abortWithError("BAD_MSG", "session replaced");
     ctx.next();
 }
 

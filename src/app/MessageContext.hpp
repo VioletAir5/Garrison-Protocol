@@ -1,12 +1,15 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "protocol/Message.hpp"
 #include "protocol/MessageDecoder.hpp"
+
+#include "session/PlayerSession.hpp"
 
 namespace app
 {
@@ -19,6 +22,12 @@ struct SessionContext
     bool view = false;
     bool counter = false;
     bool chat = false;
+
+    std::weak_ptr<WebSocketSession> connection;
+    std::weak_ptr<session::PlayerSession> player;
+    session::PlayerSession::Epoch epoch = 0;
+
+    void disconnect();
 };
 
 class MessageContext;
@@ -42,6 +51,9 @@ public:
         return m_session;
     }
 
+    // Only hello may commit a server-confirmed binding.
+    void
+    bindPlayer(const std::shared_ptr<session::PlayerSession>& player);
     void next();
     void abort()
     {
@@ -60,12 +72,12 @@ private:
     friend class MessageRouter;
     MessageContext(
         const protocol::Message& message,
-        const SessionContext& session,
+        SessionContext& session,
         const HandlerChain& chain
     );
 
     const protocol::Message& m_message;
-    const SessionContext& m_session;
+    SessionContext& m_session;
     const HandlerChain& m_chain;
     std::size_t m_index = 0;
     bool m_aborted = false;

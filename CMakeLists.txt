@@ -36,6 +36,13 @@ add_library(garrison_session STATIC
 target_compile_features(garrison_session PUBLIC cxx_std_20)
 target_include_directories(garrison_session PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
+add_library(garrison_room STATIC
+    src/room/room.cpp
+    src/room/RoomManager.cpp
+)
+target_compile_features(garrison_room PUBLIC cxx_std_20)
+target_include_directories(garrison_room PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
 add_library(garrison_router STATIC
     src/app/MessageContext.cpp
     src/app/MessageRouter.cpp
@@ -57,6 +64,10 @@ target_link_libraries(demo PRIVATE Boost::headers Threads::Threads)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(room_test tests/RoomTest.cpp)
+    target_link_libraries(room_test PRIVATE garrison_room)
+    add_test(NAME room COMMAND room_test)
+
     add_executable(session_test tests/SessionTest.cpp)
     target_link_libraries(session_test PRIVATE garrison_session garrison_net Threads::Threads)
     add_test(NAME session COMMAND session_test)

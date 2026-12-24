@@ -11,7 +11,7 @@ cmake --build build --target room_test -j 2
 ./build/room_test 1
 ```
 
-在 `tests/RoomTest.cpp` 查看同名场景。将末尾的数字换成 1 到 8 可选单步。去掉数字可从头检查到首个失败。建议完成每一步都运行一次全部检查。后面的步骤会用到前面的实现。
+在 `tests/RoomTest.cpp` 查看同名场景。将末尾的数字换成 1 到 9 可选单步。去掉数字可从头检查到首个失败。建议完成每一步都运行一次全部检查。后面的步骤会用到前面的实现。
 
 | 步骤 | 代码入口 | 验收重点 |
 | --- | --- | --- |
@@ -23,6 +23,7 @@ cmake --build build --target room_test -j 2
 | 6 | `generateRoomCode / createRoom` | 创建者占 0 号席，三份索引指向同一间房，重复建房失败 |
 | 7 | `RoomManager::joinRoom` | 玩家和观众都只属于一间房。失败不残留归属 |
 | 8 | `RoomManager::leaveRoom` | 只剩观众仍保留，最后一人走后删除房间及索引，其他房间不受影响 |
+| 9 | fourPlayers | 双人和四人房共存、观战、满员和按编号补位 |
 
 ## 写代码时的约定
 

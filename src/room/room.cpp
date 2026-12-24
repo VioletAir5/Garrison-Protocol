@@ -15,24 +15,12 @@ const RoomMember* Room::findMember(const PlayerId& playerId) const
 
 std::optional<Seat> Room::nextSeat() const
 {
-    bool firstTaken = false;
-    bool secondTaken = false;
-    for (const auto& [id, member] : m_members)
+    for (Seat i = 0; i < m_taken.size(); ++i)
     {
-        const auto* player = member.participant();
-        if (!player)
-            continue;
-
-        if (player->seat == Seat::First)
-            firstTaken = true;
-        else
-            secondTaken = true;
-
-        if (firstTaken && secondTaken)
-            return std::nullopt;
+        if (!m_taken[i])
+            return i;
     }
-
-    return firstTaken ? Seat::Second : Seat::First;
+    return std::nullopt;
 }
 
 RoomResult Room::join(const PlayerId& playerId, JoinAs as)
@@ -51,12 +39,19 @@ RoomResult Room::join(const PlayerId& playerId, JoinAs as)
         return RoomResult::RoomFull;
 
     m_members.try_emplace(playerId, playerId, Participant{*seat});
+    m_taken[*seat] = true;
     return RoomResult::Ok;
 }
 
 RoomResult Room::leave(const PlayerId& playerId)
 {
-    return m_members.erase(playerId) == 0 ? RoomResult::NotInRoom
-                                          : RoomResult::Ok;
+    auto it = m_members.find(playerId);
+    if (it == m_members.end())
+        return RoomResult::NotInRoom;
+
+    if (const auto* player = it->second.participant())
+        m_taken[player->seat] = false;
+    m_members.erase(it);
+    return RoomResult::Ok;
 }
 } // namespace room

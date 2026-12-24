@@ -6,6 +6,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "room/RoomMember.hpp"
 
@@ -22,15 +23,17 @@ enum class RoomResult
     NotInRoom,
     RoomNotFound,
     NoFreeCode,
+    InvalidCapacity,
     NoFreeId
 };
 
 class Room
 {
 public:
-    Room(RoomID roomID, RoomCode code)
+    Room(RoomID roomID, RoomCode code, std::size_t capacity = 2)
         : m_roomID(roomID)
         , m_code(std::move(code))
+        , m_taken(capacity, false)
     {
     }
 
@@ -62,8 +65,7 @@ public:
         return findMember(playerId) != nullptr;
     }
 
-    // Full means both player seats are occupied. Spectators can still
-    // join.
+    // Only participants occupy seats.
     [[nodiscard]] bool isFull() const
     {
         return !nextSeat();
@@ -78,6 +80,7 @@ private:
 
     RoomID m_roomID;
     RoomCode m_code;
+    std::vector<bool> m_taken;
     std::unordered_map<PlayerId, RoomMember> m_members;
 };
 } // namespace room

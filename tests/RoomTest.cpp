@@ -47,8 +47,8 @@ void capacity()
         r.join("c", JoinAs::Player) == Ok && r.isFull(),
         "第二席无法补位"
     );
-    expectSeat(r, "a", Seat::First);
-    expectSeat(r, "c", Seat::Second);
+    expectSeat(r, "a", 0);
+    expectSeat(r, "c", 1);
     check(r.leave("watch") == Ok && r.isFull(), "观众退出改变了席位");
 }
 
@@ -61,12 +61,12 @@ void join()
     );
     check(r.join("a", JoinAs::Player) == Ok, "第一位玩家加入失败");
     check(!r.isFull(), "观众不应占席");
-    expectSeat(r, "a", Seat::First);
+    expectSeat(r, "a", 0);
     check(
         r.join("b", JoinAs::Player) == Ok && r.isFull(),
         "两席应满"
     );
-    expectSeat(r, "b", Seat::Second);
+    expectSeat(r, "b", 1);
 
     check(
         r.join("a", JoinAs::Player) == AlreadyInRoom,
@@ -87,7 +87,7 @@ void join()
         viewer && viewer->isSpectator() && !viewer->participant(),
         "观众不能有参战数据"
     );
-    expectSeat(r, "a", Seat::First);
+    expectSeat(r, "a", 0);
 }
 
 void leave()
@@ -98,8 +98,8 @@ void leave()
     check(r.leave("a") == Ok && !r.isFull(), "离开没有释放席位");
     check(r.leave("a") == NotInRoom && !r.contains("a"), "重复退出");
     check(r.join("c", JoinAs::Player) == Ok, "补位失败");
-    expectSeat(r, "b", Seat::Second);
-    expectSeat(r, "c", Seat::First);
+    expectSeat(r, "b", 1);
+    expectSeat(r, "c", 0);
     check(
         r.leave("b") == Ok && r.leave("c") == Ok && r.isEmpty(),
         "最后一人离开后应为空"
@@ -120,7 +120,7 @@ void create()
     check(m.createRoom("a") == Ok, "建房失败");
     auto a = m.findByPlayer("a");
     check(a && a->id() == 1 && a->size() == 1, "创建者绑定错误");
-    expectSeat(*a, "a", Seat::First);
+    expectSeat(*a, "a", 0);
     check(
         m.findRoom(a->id()) == a && m.findByCode(a->code()) == a,
         "房间索引不一致"
@@ -230,7 +230,7 @@ void cleanup()
         m.joinRoom("watch", b->code(), JoinAs::Player) == Ok,
         "原观众退出后不能换房参战"
     );
-    expectSeat(*b, "watch", Seat::Second);
+    expectSeat(*b, "watch", 1);
     check(
         m.leaveRoom("watch") == Ok &&
             m.leaveRoom("watch") == NotInRoom,
@@ -239,6 +239,58 @@ void cleanup()
     check(m.createRoom("a") == Ok, "离开后应能重新建房");
     auto next = m.findByPlayer("a");
     check(next && next->id() != id, "不能复用旧房间实例 ID");
+}
+
+void fourPlayers()
+{
+    RoomManager m;
+    check(
+        m.createRoom("none", 0) == InvalidCapacity && m.size() == 0,
+        "zero capacity"
+    );
+    check(
+        m.createRoom("host", 4) == Ok && m.createRoom("duo") == Ok,
+        "create rooms"
+    );
+    const auto* four = m.findByPlayer("host");
+    const auto* two = m.findByPlayer("duo");
+    check(four && two, "room lookup");
+    check(
+        m.joinRoom("peer", two->code(), JoinAs::Player) == Ok &&
+            two->isFull(),
+        "duo default"
+    );
+    for (auto id : {"a", "b", "c"})
+        check(
+            m.joinRoom(id, four->code(), JoinAs::Player) == Ok,
+            "join squad"
+        );
+    check(four->isFull(), "four players fill squad");
+    check(
+        m.joinRoom("d", four->code(), JoinAs::Player) == RoomFull,
+        "fifth player"
+    );
+    check(
+        m.joinRoom("viewer", four->code(), JoinAs::Spectator) == Ok,
+        "spectator"
+    );
+    check(
+        m.leaveRoom("c") == Ok && m.leaveRoom("a") == Ok,
+        "leave seats 3 and 1"
+    );
+    check(
+        m.joinRoom("d", four->code(), JoinAs::Player) == Ok,
+        "reuse first gap"
+    );
+    check(
+        m.joinRoom("e", four->code(), JoinAs::Player) == Ok,
+        "reuse last gap"
+    );
+    expectSeat(*four, "host", 0);
+    expectSeat(*four, "d", 1);
+    expectSeat(*four, "b", 2);
+    expectSeat(*four, "e", 3);
+    check(four->isFull() && two->isFull(), "independent capacities");
 }
 } // namespace
 
@@ -258,7 +310,8 @@ int main(int argc, char** argv)
         {"5", "indexes", indexes},
         {"6", "createRoom", create},
         {"7", "joinRoom", joinRoom},
-        {"8", "leaveRoom", cleanup}};
+        {"8", "leaveRoom", cleanup},
+        {"9", "fourPlayers", fourPlayers}};
 
     bool matched = false;
     for (const auto& step : steps)
@@ -283,7 +336,7 @@ int main(int argc, char** argv)
     }
     if (!matched)
     {
-        std::cerr << "Usage: room_test [1-8]\n";
+        std::cerr << "Usage: room_test [1-9]\n";
         return 2;
     }
 }

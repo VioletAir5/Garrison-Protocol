@@ -51,8 +51,11 @@ std::optional<RoomCode> RoomManager::generateRoomCode() const
     return std::nullopt;
 }
 
-RoomResult RoomManager::createRoom(const PlayerId& creator)
+RoomResult
+RoomManager::createRoom(const PlayerId& creator, std::size_t capacity)
 {
+    if (capacity == 0)
+        return RoomResult::InvalidCapacity;
     if (m_playerRooms.contains(creator))
         return RoomResult::AlreadyInRoom;
 
@@ -65,7 +68,7 @@ RoomResult RoomManager::createRoom(const PlayerId& creator)
         return RoomResult::NoFreeCode;
 
     const auto id = m_nextRoomID;
-    auto [it, created] = m_rooms.try_emplace(id, id, *code);
+    auto [it, created] = m_rooms.try_emplace(id, id, *code, capacity);
     if (!created)
         return RoomResult::NoFreeId;
 

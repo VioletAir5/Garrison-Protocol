@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <variant>
@@ -8,11 +9,7 @@ namespace room
 {
 using PlayerId = std::string;
 
-enum class Seat
-{
-    First = 0,
-    Second = 1
-};
+using Seat = std::size_t;
 
 struct Participant
 {

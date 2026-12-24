@@ -197,6 +197,50 @@ struct Fixture
         );
     }
 
+    void receipts()
+    {
+        int runs = 0;
+        auto action = [&]()
+        {
+            ++runs;
+            return session::Receipt{.roomId = "r1"};
+        };
+        auto& cache = player.receipts();
+        for (std::size_t i = 0; i < 1024; ++i)
+            check(
+                cache.run(std::to_string(i), "create", now, action)
+                        .roomId == "r1",
+                "premature limit"
+            );
+        check(
+            cache.run("new", "join", now, action).code == "RATE",
+            "full cache must reject new writes"
+        );
+        check(
+            cache.run("0", "leave", now, action).reason ==
+                "COMMAND_CONFLICT",
+            "same id with different intent"
+        );
+        check(
+            cache.run("0", "create", now + 119s, action).roomId ==
+                    "r1" &&
+                runs == 1024,
+            "retry executed twice"
+        );
+        check(
+            cache.run("new", "join", now + 120s, action).roomId ==
+                    "r1" &&
+                runs == 1025,
+            "expired entries not reclaimed"
+        );
+        check(
+            cache.run("new", "create", now + 240s, action).roomId ==
+                    "r1" &&
+                runs == 1026,
+            "expired id still reserved"
+        );
+    }
+
     void cleanup()
     {
         auto a = socket();
@@ -255,7 +299,8 @@ int main(int argc, char** argv)
         {"4", "expired", &Fixture::expiry},
         {"5", "indexes", &Fixture::indexes},
         {"6", "resume", &Fixture::resume},
-        {"7", "cleanupExpired", &Fixture::cleanup}};
+        {"7", "cleanupExpired", &Fixture::cleanup},
+        {"8", "receipts", &Fixture::receipts}};
     bool matched = false;
     for (const auto& step : steps)
     {
@@ -278,7 +323,7 @@ int main(int argc, char** argv)
     }
     if (!matched)
     {
-        std::cerr << "Usage: session_test [1-7]\n";
+        std::cerr << "Usage: session_test [1-8]\n";
         return 2;
     }
 }

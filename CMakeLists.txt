@@ -31,6 +31,7 @@ target_link_libraries(garrison_net PUBLIC Boost::headers)
 
 add_library(garrison_session STATIC
     src/session/PlayerSession.cpp
+    src/session/CommandReceipts.cpp
     src/session/SessionManager.cpp
 )
 target_compile_features(garrison_session PUBLIC cxx_std_20)

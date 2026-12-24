@@ -4,6 +4,7 @@
 #include "room/RoomManager.hpp"
 #include "session/SessionManager.hpp"
 
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <exception>
@@ -195,13 +196,24 @@ int main()
             roomRoutes.handlers(capacity == "4" ? 4 : 2),
             log && std::string_view(log) == "1"
         );
+        unsigned short port = 8080;
+        if (const auto* value = std::getenv("GARRISON_PORT"))
+        {
+            const auto* end = value + std::string_view(value).size();
+            const auto [ptr, ec] = std::from_chars(value, end, port);
+            if (ec != std::errc{} || ptr != end || !port)
+            {
+                spdlog::error("GARRISON_PORT must be 1..65535");
+                return 1;
+            }
+        }
         net::io_context io;
         tcp::acceptor acceptor(
             io,
-            {net::ip::address_v4::loopback(), 8080}
+            {net::ip::address_v4::loopback(), port}
         );
-        startup->info("Listening on http://127.0.0.1:8080/health");
-        startup->info("WebSocket: ws://127.0.0.1:8080/ws");
+        startup->info("Listening on http://127.0.0.1:{}/health", port);
+        startup->info("WebSocket: ws://127.0.0.1:{}/ws", port);
         net::co_spawn(
             io,
             listen(acceptor, router, roomRoutes),

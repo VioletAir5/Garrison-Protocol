@@ -1,5 +1,6 @@
 #include <sys/random.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <stdexcept>
@@ -102,9 +103,23 @@ Handler makeHelloHandler(session::SessionManager& sessions)
             (void)player->bind(connection);
         }
 
-        ctx.bindPlayer(player);
+        auto caps = nlohmann::json::array();
+        if (fields.contains("gp") && fields.at("gp").contains("caps"))
+        {
+            const auto& requested = fields.at("gp").at("caps");
+            if (std::find(
+                    requested.begin(),
+                    requested.end(),
+                    "cmd.v1"
+                ) != requested.end())
+                caps.push_back("cmd.v1");
+        }
+        ctx.bindPlayer(
+            player,
+            caps.empty() ? protocol::CommandPolicy::Legacy
+                         : protocol::CommandPolicy::Required
+        );
         const auto now = system_clock::now().time_since_epoch();
-        // No versioned capabilities have been negotiated yet.
         ctx.reply(
             {{"t", "welcome"},
              {"version", 1},
@@ -113,7 +128,7 @@ Handler makeHelloHandler(session::SessionManager& sessions)
              {"token", player->token()},
              {"serverNow", duration_cast<milliseconds>(now).count()},
              {"resumed", resumed},
-             {"gp", {{"caps", nlohmann::json::array()}}}}
+             {"gp", {{"caps", caps}}}}
         );
     };
 }

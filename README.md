@@ -36,7 +36,7 @@ cmake --build build
 - 原连接仍在线时，`noReplace:true` 会拒绝接管。省略该字段时，新连接可接管，旧连接仍能 ping，受保护命令返回 `session replaced`。每条连接只允许一次成功握手。
 - 调试时依次看 `src/app/Hello.cpp`、`PlayerSession::bind()`、`MessageContext::bindPlayer()` 和 `requireAuth()`。连接保存当时的 `epoch`，每次绑定时玩家的代次加一。旧连接的关闭回调无法撤销新绑定。
 - 服务端检测到断线后开始计时，满 60 秒拒绝恢复，每 5 秒清理一次过期索引。凭证无效、过期或受在线保护时均返回 `resume rejected`。进程重启后原身份失效。
-- 恢复成功且仍在房间时，先收到 `welcome`，再收到原房间的 `room.state`。`gp.caps` 返回空数组。握手暂不支持 `gp.roomId` 或 `claimAt`，携带这些字段会收到 `unsupported hello option`。
+- 恢复成功且仍在房间时，先收到 `welcome`，再收到原房间的 `room.state`。服务端只确认请求过的 `cmd.v1`，其他能力暂不协商。握手暂不支持 `gp.roomId` 或 `claimAt`，携带这些字段会收到 `unsupported hello option`。
 
 ### 两个客户端联调
 
@@ -66,8 +66,25 @@ cmake --build build
 - B 先收到 `ok(rid=2)`，再收到一条 `room.state`。A 和同房其他在线成员自动收到同一份公开状态，不带 `rid`。A 仍可发送 `{"t":"state.resync","rid":3}` 单独刷新。
 - B 用 `{"t":"room.leave","rid":4}` 主动退出。B 只收到 `ok`，剩余成员自动收到更新后的 `room.state`。最后一名成员退出才销毁房间，观众也算成员。
 - 玩家断开连接时保留席位并推送 `connected=false`。恢复后推送 `connected=true`。在线接管和观众保留期内的断线重连都不会改变公开状态。离线满 60 秒不能恢复，随后一次 5 秒周期的清理会释放席位。进程重启后房间和身份均丢失。
-- 未携带 `rid` 时省略 `ok`，状态帧和错误照常发送。当前不协商命令去重，带 `gp.commandId` 的房间写入会被拒绝。
+- 未协商 `cmd.v1` 时，省略 `rid` 就省略 `ok`，状态帧和错误照常发送。此时带 `gp.commandId` 的房间写入会被拒绝。
 - 房间错误包括 `ALREADY_IN_ROOM`、`ROOM_FULL`、`ROOM_NOT_FOUND`、`NOT_IN_ROOM` 和 `ROOM_LIMIT`。同一身份只能属于一个房间。
+
+### 房间命令重试
+
+在 `hello` 中请求 `cmd.v1`，并在 `welcome.gp.caps` 确认后启用。以下请求演示同一建房意图重发一次。
+
+```jsonl
+{"t":"hello","name":"Alice","rid":1,"gp":{"caps":["cmd.v1"]}}
+{"t":"room.create","mode":"coop","rid":2,"gp":{"commandId":"create-1"}}
+{"t":"room.create","mode":"coop","rid":3,"gp":{"commandId":"create-1"}}
+```
+
+首次成功返回带 `gp.commandId` 和 `gp.roomId` 的 `ok`，随后发送 `room.state`。重试只返回原回执，使用新的 `rid`。需要当前状态时发送 `state.resync`，带 `rid` 的刷新回执也提供当前房间实例 ID。
+
+- 建房、加入、观战和退出必须带 `rid` 与 `gp.commandId`。退出还要带服务端签发的 `gp.roomId`，例如 `{"t":"room.leave","rid":4,"gp":{"commandId":"leave-1","roomId":"r1"}}`。房码可能复用，退出前校验实例 ID。
+- 在同一身份下，命令 ID 与规范化后的操作和参数绑定。相同请求复用成功或业务失败回执，不重复广播。改参数返回 `BAD_MSG` 与 `gp.reason=COMMAND_CONFLICT`。同一身份下达新意图需要新 ID。
+- 回执由 `PlayerSession` 持有，生效 120 秒，每人至多 1024 条。满额时只拒绝新写入并返回 `RATE`。同进程内恢复原身份并重新协商能力后可以重试。超过窗口、身份失效或进程重启后，先确认当前状态，不自动重发。
+- 调试时依次看 `RoomRoutes.cpp` 的 `roomWrite`、`CommandReceipts::run` 和 `MessageRouter.cpp` 的 `encode`。第一次会进入房间处理函数，重试命中回执时会跳过处理函数，最后由编码器填入本次请求号。
 
 ### 消息路由
 
@@ -106,6 +123,8 @@ ctest --test-dir build --output-on-failure
 
 ### 多端房间联调
 
+默认端口为 8080。另开独立进程时可用 `GARRISON_PORT=8081 ./build/room_service`，页面访问 [rooms.html?port=8081](http://127.0.0.1:18765/rooms.html?port=8081)，测试使用 `GARRISON_PORT=8081 python3 tests/test_websocket.py`。两个进程各自保存房间和身份。
+
 在仓库根目录运行 `./build/room_service`，再开一个终端运行静态页面。
 
 ```sh
@@ -114,6 +133,7 @@ python3 -m http.server 18765 --bind 127.0.0.1 --directory examples
 
 打开[房间联调台](http://127.0.0.1:18765/rooms.html)，点击「一键组房」。A 建房，B 加入，C 观战。每个面板有各自的 WebSocket、身份和状态。首次操作结束后，A、B、C 应分别收到 3、2、1 条 `room.state`。
 
+- 在首次发送后 110 秒内点 B 的「重发上条命令」。两条 `room.join` 的 `rid` 不同，`gp.commandId` 相同。收到回执后，三端状态次数应维持 3、2、1。按钮只对已协商且收到回执的写入开放，提前 10 秒关闭以预留传输时间。
 - 断开 B，A 和 C 应看到 B 的席位离线。在 60 秒内点「重连」恢复。刷新整个页面会丢失各端凭证。
 - 点「添加客户端」让 D 创建另一间房。点击任一面板的房码可切换加入目标。让 B 退出原房间再加入 D 的房间，检查 A 和 C 有没有收到其他房间的消息。
 - 消息记录按接收或发送时间倒序显示，保留最近 300 条。可筛选客户端并展开 JSON，恢复凭证已隐藏。
@@ -124,4 +144,4 @@ python3 -m http.server 18765 --bind 127.0.0.1 --directory examples
 
 已验证 HTTP 路由、WebSocket 握手、文本与分片、双连接有序心跳回复、长连接配额回收、正常关闭与意外断开、断开后重新建立连接。单条最多 16 KiB，超限关闭码为 1009，二进制关闭码为 1003。
 
-当前只有一个线程执行 `io.run()`。独立的 [Room 模块](docs/room-practice.md) 已通过建房、加入、观战、补位、跨房间互斥和空房回收测试。WebSocket 已接入建房、加入、观战、退出、房间状态查询和重连恢复。已验证[房间状态广播](docs/broadcast-practice.md)、跨房间隔离、同名玩家隔离、断线恢复、在线接管保护和旧连接迟到关闭。聊天、游戏回合、命令去重和多线程执行尚未实现。
+当前只有一个线程执行 `io.run()`。独立的 [Room 模块](docs/room-practice.md) 已通过建房、加入、观战、补位、跨房间互斥和空房回收测试。WebSocket 已接入建房、加入、观战、退出、房间状态查询和重连恢复。已验证[房间状态广播](docs/broadcast-practice.md)、跨房间隔离、同名玩家隔离、断线恢复、在线接管保护和旧连接迟到关闭。已验证房间命令去重、冲突拒绝和重连后重试。聊天、游戏回合、视图序号和多线程执行尚未实现。

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "session/CommandReceipts.hpp"
+
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -51,6 +53,12 @@ public:
         return m_disconnectedAt;
     }
 
+    // Receipts belong to this identity and survive a socket change.
+    [[nodiscard]] CommandReceipts& receipts()
+    {
+        return m_receipts;
+    }
+
     // 由连接所有者保存返回值，后续操作和关闭回调都携带它。
     [[nodiscard]] Epoch bind(const Connection& connection);
     [[nodiscard]] bool isCurrent(Epoch epoch) const;
@@ -62,6 +70,7 @@ private:
     std::string m_name;
     std::string m_token;
     std::weak_ptr<WebSocketSession> m_connection;
+    CommandReceipts m_receipts;
     Epoch m_epoch{0};
     std::optional<TimePoint> m_disconnectedAt;
 };

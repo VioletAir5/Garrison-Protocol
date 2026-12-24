@@ -1,3 +1,4 @@
+#include <functional>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -14,44 +15,91 @@ namespace
 {
 using room::RoomResult;
 
-void reject(MessageContext& ctx, RoomResult result)
+using session::Receipt;
+
+Receipt failure(RoomResult result)
 {
     switch (result)
     {
     case RoomResult::AlreadyInRoom:
-        return ctx.abortWithError(
-            "ALREADY_IN_ROOM",
-            "already in a room"
-        );
+        return {"ALREADY_IN_ROOM", "already in a room"};
     case RoomResult::RoomFull:
-        return ctx.abortWithError("ROOM_FULL", "room full");
+        return {"ROOM_FULL", "room full"};
     case RoomResult::RoomNotFound:
-        return ctx.abortWithError("ROOM_NOT_FOUND", "room not found");
+        return {"ROOM_NOT_FOUND", "room not found"};
     case RoomResult::NotInRoom:
-        return ctx.abortWithError("NOT_IN_ROOM", "not in a room");
+        return {"NOT_IN_ROOM", "not in a room"};
     case RoomResult::NoFreeCode:
     case RoomResult::NoFreeId:
-        return ctx.abortWithError("ROOM_LIMIT", "no room available");
+        return {"ROOM_LIMIT", "no room available"};
     default:
-        return ctx.abortWithError(
-            "INTERNAL",
-            "room operation failed"
-        );
+        return {"INTERNAL", "room operation failed"};
     }
 }
 
-// A command ID is a promise of deduplication. Until cmd.v1 is
-// negotiated, do not accept extended writes as legacy commands.
-Handler legacyWrite(Handler handler)
+std::string instanceId(const room::Room& room)
 {
-    return [handler = std::move(handler)](MessageContext& ctx)
+    return "r" + std::to_string(room.id());
+}
+
+// MessageRouter adds the current rid after this step, even on replay.
+void respond(MessageContext& ctx, const Receipt& receipt)
+{
+    nlohmann::json reply = {{"t", "ok"}};
+    if (!receipt.code.empty())
     {
-        if (ctx.message().fields.contains("gp"))
-            return ctx.abortWithError(
-                "BAD_MSG",
-                "cmd.v1 not negotiated"
+        ctx.abort();
+        reply = {
+            {"t", "error"},
+            {"code", receipt.code},
+            {"msg", receipt.message}};
+    }
+    if (ctx.session().commands == protocol::CommandPolicy::Required)
+    {
+        const auto& fields = ctx.message().fields;
+        if (fields.contains("gp"))
+            reply["gp"]["commandId"] = fields.at("gp").at("commandId"
             );
-        handler(ctx);
+        if (!receipt.roomId.empty())
+            reply["gp"]["roomId"] = receipt.roomId;
+        if (!receipt.reason.empty())
+            reply["gp"]["reason"] = receipt.reason;
+    }
+    ctx.reply(std::move(reply));
+}
+
+// requireAuth has verified the current connection epoch. Look up
+// the receipt before resolving a reusable code or checking
+// membership.
+Handler roomWrite(std::function<Receipt(MessageContext&)> write)
+{
+    return [write = std::move(write)](MessageContext& ctx)
+    {
+        const auto& msg = ctx.message();
+        if (ctx.session().commands == protocol::CommandPolicy::Legacy)
+        {
+            if (msg.fields.contains("gp"))
+                return ctx.abortWithError(
+                    "BAD_MSG",
+                    "cmd.v1 not negotiated"
+                );
+            return respond(ctx, write(ctx));
+        }
+        auto player = ctx.session().player.lock();
+        if (!player)
+            return ctx.abortWithError("BAD_MSG", "session expired");
+        const auto& gp = msg.fields.at("gp");
+        const auto& id = gp.at("commandId")
+                             .get_ref<const std::string&>();
+        // Only decoded, normalized fields are compared. rid, unknown
+        // fields and client-supplied identities never reach this key.
+        const auto result = player->receipts().run(
+            id,
+            msg.type + msg.fields.dump(),
+            session::PlayerSession::Clock::now(),
+            [&] { return write(ctx); }
+        );
+        respond(ctx, result);
     };
 }
 } // namespace
@@ -125,21 +173,20 @@ RouteHandlers RoomRoutes::handlers(std::size_t capacity) const
         }
     };
 
-    auto sync = [*this](MessageContext& ctx) -> const room::Room*
+    auto sync = [*this](MessageContext& ctx, bool notify) -> Receipt
     {
         const auto& id = ctx.session().playerId;
         const auto* room = m_rooms.findByPlayer(id);
         if (!room)
-        {
-            reject(ctx, RoomResult::NotInRoom);
-            return nullptr;
-        }
+            return failure(RoomResult::NotInRoom);
         ctx.push(roomState(*room, m_sessions));
-        ctx.reply({{"t", "ok"}});
-        return room;
+        if (notify)
+            (void)m_broadcaster.publish(*room, id);
+        return {.roomId = instanceId(*room)};
     };
-    handlers.resync = sync;
-    handlers.createRoom = legacyWrite(
+    handlers.resync = [sync](MessageContext& ctx)
+    { respond(ctx, sync(ctx, false)); };
+    handlers.createRoom = roomWrite(
         [*this, capacity, sync](MessageContext& ctx)
         {
             const auto result = m_rooms.createRoom(
@@ -147,44 +194,50 @@ RouteHandlers RoomRoutes::handlers(std::size_t capacity) const
                 capacity
             );
             if (result != RoomResult::Ok)
-                return reject(ctx, result);
-            sync(ctx);
+                return failure(result);
+            return sync(ctx, false);
         }
     );
 
     auto enter = [*this, sync](room::JoinAs role)
     {
-        return legacyWrite(
+        return roomWrite(
             [*this, role, sync](MessageContext& ctx)
             {
                 const auto& fields = ctx.message().fields;
                 const auto& code = fields.at("code")
                                        .get_ref<const std::string&>();
-                const auto& id = ctx.session().playerId;
-                const auto result = m_rooms.joinRoom(id, code, role);
+                const auto result = m_rooms.joinRoom(
+                    ctx.session().playerId,
+                    code,
+                    role
+                );
                 if (result != RoomResult::Ok)
-                    return reject(ctx, result);
-                if (const auto* room = sync(ctx))
-                    (void)m_broadcaster.publish(*room, id);
+                    return failure(result);
+                return sync(ctx, true);
             }
         );
     };
     handlers.joinRoom = enter(room::JoinAs::Player);
     handlers.spectate = enter(room::JoinAs::Spectator);
-    handlers.leaveRoom = legacyWrite(
-        [*this](MessageContext& ctx)
+    handlers.leaveRoom = roomWrite(
+        [*this](MessageContext& ctx) -> Receipt
         {
             const auto& id = ctx.session().playerId;
             const auto* before = m_rooms.findByPlayer(id);
             if (!before)
-                return reject(ctx, RoomResult::NotInRoom);
+                return failure(RoomResult::NotInRoom);
+            const auto& fields = ctx.message().fields;
+            if (fields.contains("gp") &&
+                fields.at("gp").at("roomId") != instanceId(*before))
+                return {"ROOM_NOT_FOUND", "room instance changed"};
             const auto roomId = before->id();
             const auto result = m_rooms.leaveRoom(id);
             if (result != RoomResult::Ok)
-                return reject(ctx, result);
-            ctx.reply({{"t", "ok"}});
+                return failure(result);
             if (const auto* remaining = m_rooms.findRoom(roomId))
                 (void)m_broadcaster.publish(*remaining);
+            return {};
         }
     );
     return handlers;

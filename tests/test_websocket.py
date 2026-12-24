@@ -1,6 +1,7 @@
 """Run against a local room_service, including one started in a debugger."""
 
 import json
+import os
 import socket
 import unittest
 from contextlib import ExitStack
@@ -9,7 +10,8 @@ from http.client import HTTPConnection
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
-URL = "ws://127.0.0.1:8080/ws"
+PORT = int(os.environ.get("GARRISON_PORT", "8080"))
+URL = f"ws://127.0.0.1:{PORT}/ws"
 
 
 def session():
@@ -36,7 +38,7 @@ class WebSocketTests(unittest.TestCase):
             ("GET", "/ws", 404),
         ]:
             with self.subTest(method=method, path=path):
-                client = HTTPConnection("127.0.0.1", 8080, timeout=5)
+                client = HTTPConnection("127.0.0.1", PORT, timeout=5)
                 try:
                     client.request(method, path)
                     response = client.getresponse()
@@ -99,7 +101,7 @@ class WebSocketTests(unittest.TestCase):
             self.assertFalse(first["resumed"])
             self.assertEqual(first["name"], "甲")
             self.assertEqual(first["version"], 1)
-            self.assertEqual(first["gp"]["caps"], [])
+            self.assertEqual(first["gp"]["caps"], ["cmd.v1"])
             self.assertIsInstance(first["serverNow"], int)
             self.assertNotEqual(first["playerId"], "forged")
             self.assertRegex(first["token"], r"^[0-9a-f]{64}$")
@@ -263,6 +265,89 @@ class WebSocketTests(unittest.TestCase):
             self.assertEqual(self.room_state(host)["spectatorCount"], 0)
             replacement.send(ping(103))
             self.check_pong(replacement, 103)
+
+    def test_command_replay_and_takeover(self):
+        caps = {"caps": ["cmd.v1", "cmd.v1", "chat.v1", "view.v1"]}
+        with session() as a, session() as b, session() as replacement:
+            identity = self.request(a, name="host", gp=caps)
+            self.assertEqual(identity["gp"]["caps"], ["cmd.v1"])
+            self.assertEqual(self.request(a, "room.create", mode="coop", rid=1)["code"],
+                             "BAD_MSG")
+            gp = {"commandId": "same"}
+            self.assertEqual(self.request(a, "room.create", mode="coop", gp=gp)["code"],
+                             "BAD_MSG")
+            first = self.request(a, "room.create", mode="coop", gp=gp, rid=0)
+            state = self.room_state(a)
+            room_id = first["gp"]["roomId"]
+            self.assertEqual(first, {"t": "ok", "rid": 0, "gp": {**gp, "roomId": room_id}})
+            self.assertEqual(self.request(a, "room.create", mode="coop", gp=gp, rid=2,
+                                          playerId="forged"), {**first, "rid": 2})
+
+            # Shared command IDs across identities are independent.
+            self.request(b, name="guest", gp=caps)
+            joined = self.request(b, "room.join", code=state["code"].lower(), gp=gp, rid=3)
+            self.assertEqual(joined, {**first, "rid": 3})
+            shared = self.room_state(b)
+            self.assertEqual(self.room_state(a), shared)
+            conflict = self.request(b, "room.spectate", code=state["code"], gp=gp, rid=4)
+            self.assertEqual(conflict["gp"]["reason"], "COMMAND_CONFLICT")
+            self.assertEqual(self.request(b, "room.join", code=state["code"], rid=5, gp=gp),
+                             {**joined, "rid": 5})
+
+            # The old socket cannot read a receipt after live takeover.
+            restore = self.request(replacement, name="host", gp=caps, token=identity["token"])
+            self.assertTrue(restore["resumed"])
+            self.assertEqual(self.room_state(replacement), shared)
+            stale = self.request(a, "room.create", mode="coop", rid=6, gp=gp)
+            self.assertEqual(stale["msg"], "session replaced")
+            self.assertEqual(self.request(replacement, "room.create", mode="coop", rid=7, gp=gp),
+                             {**first, "rid": 7})
+            for ws in (b, replacement):
+                ws.send(ping(12))
+                self.check_pong(ws, 12)
+
+    def test_command_leave_and_failed_receipts(self):
+        with session() as host, session() as watcher:
+            self.request(host, name="host")
+            state = self.room_ok(host, "room.create", mode="coop")
+            self.request(watcher, name="watcher", gp={"caps": ["cmd.v1"]})
+            watch = {"code": state["code"], "gp": {"commandId": "watch"}}
+            # Simulate losing the first reply by pipelining a retry.
+            for rid in (1, 2):
+                watcher.send(json.dumps({"t": "room.spectate", "rid": rid, **watch}))
+            ack = json.loads(watcher.recv(timeout=5))
+            self.assertEqual(ack["rid"], 1)
+            shared = self.room_state(watcher)
+            self.assertEqual(json.loads(watcher.recv(timeout=5)), {**ack, "rid": 2})
+            self.assertEqual(self.room_state(host), shared)
+            room_id = ack["gp"]["roomId"]
+            self.assertEqual(self.request(watcher, "state.resync", rid=3)["gp"]["roomId"],
+                             room_id)
+            self.assertEqual(self.room_state(watcher), shared)
+            wrong = {"commandId": "leave", "roomId": "wrong"}
+            denied = self.request(watcher, "room.leave", gp=wrong, rid=4)
+            self.assertEqual(denied["code"], "ROOM_NOT_FOUND")
+            changed = self.request(watcher, "room.leave", gp={**wrong, "roomId": room_id}, rid=5)
+            self.assertEqual(changed["gp"]["reason"], "COMMAND_CONFLICT")
+            gp = {"commandId": "exit", "roomId": room_id}
+            left = self.request(watcher, "room.leave", gp=gp, rid=6)
+            self.assertEqual(left["t"], "ok")
+            self.assertEqual(self.room_state(host), state)
+            self.assertEqual(self.request(watcher, "room.leave", gp=wrong, rid=7),
+                             {**denied, "rid": 7})
+            new = self.request(watcher, "room.create", mode="coop", rid=8,
+                               gp={"commandId": "new"})
+            self.assertNotEqual(new["gp"]["roomId"], room_id)
+            other = self.room_state(watcher)
+            self.assertEqual(self.request(watcher, "room.leave", gp=gp, rid=9),
+                             {**left, "rid": 9})
+            self.assertEqual(self.request(watcher, "room.leave", rid=10,
+                                          gp={**gp, "commandId": "old"})["code"],
+                             "ROOM_NOT_FOUND")
+            self.assertEqual(self.request(watcher, "state.resync", rid=11)["t"], "ok")
+            self.assertEqual(self.room_state(watcher), other)
+            host.send(ping(13))
+            self.check_pong(host, 13)
 
     def test_room_no_rid_and_unsupported_extensions(self):
         with session() as ws:

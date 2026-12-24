@@ -52,7 +52,9 @@
   .empty { text-align:center; color:var(--muted) }
   .actions { display:flex; gap:8px; margin-top:16px }
   .actions button { flex:1; padding-inline:6px }
-  .message { margin-top:10px; min-height:21px; font-size:13px; color:var(--muted); overflow-wrap:anywhere }
+  .bottom { margin-top:10px; display:flex; align-items:center; gap:6px; flex-wrap:wrap }
+  .bottom button { font-size:13px; margin-left:auto }
+  .message { min-height:21px; font-size:13px; color:var(--muted); overflow-wrap:anywhere }
   .message.error { color:#a13421 }
   section.trace { border-radius:10px; background:#112032; color:#edf3f9; overflow:hidden }
   nav { padding:12px 16px; border-bottom:1px solid #334458 }
@@ -98,7 +100,7 @@
       <path stroke="white" stroke-width="3" d="M28 18H14v10h12v-5h-6"/>
     </svg>
     <div><small>GARRISON PROTOCOL</small><h1>房间联调台</h1></div>
-    <code>ws://127.0.0.1:8080/ws</code>
+    <code id="endpoint"></code>
     <button id="add">＋ 添加客户端</button>
   </header>
   <div class="bar">
@@ -131,7 +133,10 @@
     </div>
     <div class="seats"></div>
     <div class="actions"></div>
-    <p class="message" role="status"></p>
+    <div class="bottom">
+      <p class="message" role="status"></p>
+      <button class="link retry" title="沿用上一条房间写命令的 commandId，换一个 rid" hidden>重发上条命令</button>
+    </div>
   </article>
 </template>
 <script>
@@ -141,6 +146,10 @@ const clients = [];
 const code = $('#code');
 const log = $('#log');
 let running = false;
+const port = Number(new URLSearchParams(location.search).get('port'));
+const endpoint = 'ws://127.0.0.1:' +
+  (Number.isInteger(port) && port > 0 && port <= 65535 ? port : 8080) + '/ws';
+$('#endpoint').textContent = endpoint;
 
 function record(id, direction, frame) {
   const row = document.createElement('details');
@@ -194,6 +203,11 @@ class Client {
     this.node.style.setProperty('--tone',tone);
     this.node.style.setProperty('--tint',tint);
     this.get('.toggle').onclick = () => this.ws ? this.ws.close() : this.connect();
+    this.get('.retry').onclick = () => {
+      if (!this.canRetry()) return this.note('重试窗口已结束，请刷新状态',true);
+      const {t,fields} = this.last;
+      this.request(t,fields,true).catch(e => this.note(e.message,true));
+    };
     this.get('.source').onclick = () => { code.value = this.room.code; };
     $('#clients').append(this.node);
     $('#filter').add(new Option(this.id + ' · ' + name, this.id));
@@ -207,11 +221,15 @@ class Client {
     el.classList.toggle('error',error);
   }
 
+  canRetry() {
+    return this.commands && this.last && Date.now() < this.last.until;
+  }
+
   connect() {
-    const ws = this.ws = new WebSocket('ws://127.0.0.1:8080/ws');
+    const ws = this.ws = new WebSocket(endpoint);
     this.note('正在建立连接…');
     ws.onopen = () => {
-      const fields = {name:this.name};
+      const fields = {name:this.name, gp:{caps:["cmd.v1"]}};
       if (this.token) fields.token = this.token;
       this.request('hello', fields).catch(error => {
         if (error.rejected) {
@@ -237,13 +255,24 @@ class Client {
 
   // Serialize commands per client. A public push has no rid, so only
   // expect a command snapshot after the matching ok has arrived.
-  request(t, fields = {}) {
+  request(t, fields = {}, replay = false) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.pending)
       return Promise.reject(new Error('连接未就绪'));
+    const write = this.commands && t.startsWith('room.');
+    if (write && !replay) {
+      const gp = {commandId:crypto.randomUUID()};
+      if (t === 'room.leave') {
+        if (!this.roomId) return Promise.reject(new Error('请先刷新状态，确认房间实例'));
+        gp.roomId = this.roomId;
+      }
+      fields = {...fields, gp};
+      this.last = null;
+    }
     const frame = {t, rid:++this.rid, ...fields};
     return new Promise((resolve,reject) => {
       this.ws.send(JSON.stringify(frame));
-      this.pending = {t, rid:frame.rid, resolve, reject};
+      this.pending = {t, rid:frame.rid, resolve, reject, replay};
+      if (write && !replay) this.pending.command = {t,fields,until:Date.now()+110000};
       record(this.id,'↑',frame);
       render();
     });
@@ -262,6 +291,13 @@ class Client {
         p.resolve(frame);
       }
     } else if (p && frame.rid === p.rid) {
+      // Only offer the manual demo retry after a confirmed receipt.
+      if (p.command && frame.gp && frame.gp.commandId === p.command.fields.gp.commandId &&
+          frame.code !== 'RATE' && frame.code !== 'INTERNAL') {
+        this.last = p.command;
+        clearTimeout(this.expiryTimer);
+        this.expiryTimer = setTimeout(() => this.draw(), Math.max(0,this.last.until-Date.now()));
+      }
       if (frame.t === 'error') {
         const error = new Error(frame.code + ' · ' + frame.msg);
         error.rejected = true;
@@ -270,6 +306,11 @@ class Client {
         p.reject(error);
       } else if (frame.t === 'welcome') {
         this.ready = true;
+        this.commands = frame.gp.caps.includes('cmd.v1');
+        if (!frame.resumed || this.player !== frame.playerId || !this.commands) {
+          this.last = null;
+          this.roomId = null;
+        }
         this.token = frame.token;
         this.player = frame.playerId;
         this.room = null;
@@ -277,12 +318,21 @@ class Client {
         this.pending = null;
         p.resolve(frame);
       } else if (frame.t === 'ok') {
-        if (p.t === 'room.leave') {
+        if (p.replay) {
+          // A receipt describes the original action, never the current room.
+          this.note('重发收到 ok · 状态累计 ' + this.states + ' 次');
+          this.pending = null;
+          p.resolve(frame);
+        } else if (p.t === 'room.leave') {
+          this.roomId = null;
           this.room = null;
           this.note('已退出房间');
           this.pending = null;
           p.resolve(frame);
-        } else p.acked = true;
+        } else {
+          if (frame.gp) this.roomId = frame.gp.roomId;
+          p.acked = true;
+        }
       }
     }
     render();
@@ -296,6 +346,9 @@ class Client {
     const toggle = this.get('.toggle');
     toggle.textContent = this.ws ? '断开' : this.token ? '重连' : '连接';
     toggle.disabled = running || (!!this.ws && !this.ready);
+    const retry = this.get('.retry');
+    retry.hidden = !this.canRetry();
+    retry.disabled = running || !this.ready || !!this.pending;
     const source = this.get('.source');
     source.hidden = !room;
     source.disabled = running;

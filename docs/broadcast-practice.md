@@ -15,7 +15,7 @@ Bob 已经在 A123 的 0 号席，Viewer 正在观战。Alice 加入 A123 并坐
 
 ## 先沿着现有代码走一遍
 
-在 `src/app/RoomRoutes.cpp` 给 `rooms.joinRoom(...)` 和 `sync(ctx)` 下断点。再看 `src/app/MessageRouter.cpp` 的 `encode()` 和 `src/net/WebSocketSession.cpp` 的 `readLoop()`。回复列表沿 Alice 的调用栈返回，最终执行的是 Alice 的 `send()`。即便调用三次 `ctx.push()`，收件人也只有她。
+在 `src/app/RoomRoutes.cpp` 给 `m_rooms.joinRoom(...)` 和 `sync(ctx, true)` 下断点。再看 `src/app/MessageRouter.cpp` 的 `encode()` 和 `src/net/WebSocketSession.cpp` 的 `readLoop()`。回复列表沿 Alice 的调用栈返回，最终执行的是 Alice 的 `send()`。即便调用三次 `ctx.push()`，收件人也只有她。
 
 ```mermaid
 sequenceDiagram
@@ -81,7 +81,7 @@ cmake --build build --target broadcast_test -j 2
 | --- | --- | --- |
 | 建房 | 创建者自己的 sync | 没有其他成员 |
 | 加入或观战成功 | `RoomRoutes.cpp` 的 enter 成功分支 | 排除已由 sync 处理的发起人 |
-| 主动刷新或失败 | 不触发广播 | 只回请求者。不要把广播加进共用的 sync |
+| 主动刷新或失败 | 不触发广播 | 只回请求者。主动刷新调用 `sync(ctx, false)` |
 | 主动退出或到期 | 删除前复制 RoomID，删除后重新 findRoom | 房间仍在时通知剩余成员。不要再访问先前借用的房间指针 |
 | 玩家断线、重连 | 当前代次断线成功后、恢复绑定后 | 公开的 connected 变化才通知其他人。旧连接迟到关闭无效 |
 
@@ -91,7 +91,7 @@ cmake --build build --target broadcast_test -j 2
 
 运行 `./build/room_service`，另开终端执行 `python3 tests/test_websocket.py`。用调试器时可以只跑 `python3 tests/test_websocket.py WebSocketTests.test_room_membership`，长时间停在断点上会超过客户端的 5 秒等待时间。
 
-1. 在 `RoomRoutes.cpp` 的 `sync(ctx)` 观察发起人的状态和回执。
+1. 在 `RoomRoutes.cpp` 的 `sync(ctx, true)` 观察首次加入后的状态和投递目标，在 `respond` 观察回执。使用同一个命令 ID 重试时只执行回执路径。
 2. 进入 `RoomBroadcaster::recipients`，比较入房者 ID 和当前成员的连接。在线接管后，旧连接可能仍存活，但查出来的只有新连接。
 3. 在 `WebSocketSession::tryEnqueue` 观察不同的 `this` 与相同的 `frame`。回到发起人的 `readLoop` 后，自己的回执和状态才进入自己的发送队列。
 

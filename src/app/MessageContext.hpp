@@ -52,8 +52,10 @@ public:
     }
 
     // Only hello may commit a server-confirmed binding.
-    void
-    bindPlayer(const std::shared_ptr<session::PlayerSession>& player);
+    void bindPlayer(
+        const std::shared_ptr<session::PlayerSession>& player,
+        protocol::CommandPolicy commands
+    );
     void next();
     void abort()
     {

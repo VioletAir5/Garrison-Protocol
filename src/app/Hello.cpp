@@ -104,7 +104,7 @@ Handler makeHelloHandler(session::SessionManager& sessions)
 
         ctx.bindPlayer(player);
         const auto now = system_clock::now().time_since_epoch();
-        // No room or command capabilities are implemented yet.
+        // No versioned capabilities have been negotiated yet.
         ctx.reply(
             {{"t", "welcome"},
              {"version", 1},

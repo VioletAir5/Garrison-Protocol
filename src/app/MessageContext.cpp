@@ -57,6 +57,14 @@ void MessageContext::reply(nlohmann::json response)
     m_response = std::move(response);
 }
 
+void MessageContext::push(nlohmann::json event)
+{
+    if (!event.is_object() || !event.contains("t") ||
+        !event.at("t").is_string() || event.contains("rid"))
+        throw std::logic_error("invalid push");
+    m_pushes.push_back(std::move(event));
+}
+
 void MessageContext::error(std::string code, std::string message)
 {
     reply(

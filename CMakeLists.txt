@@ -48,8 +48,9 @@ add_library(garrison_router STATIC
     src/app/MessageRouter.cpp
     src/app/Routes.cpp
     src/app/Hello.cpp
+    src/app/RoomRoutes.cpp
 )
-target_link_libraries(garrison_router PUBLIC garrison_protocol garrison_session PRIVATE spdlog::spdlog)
+target_link_libraries(garrison_router PUBLIC garrison_protocol garrison_session garrison_room PRIVATE spdlog::spdlog)
 
 add_executable(room_service src/app/main.cpp)
 target_compile_features(room_service PRIVATE cxx_std_20)

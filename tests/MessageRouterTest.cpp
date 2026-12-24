@@ -11,6 +11,7 @@
 #include "net/WebSocketSession.hpp"
 
 #include "app/Routes.hpp"
+#include "room/RoomManager.hpp"
 #include "session/SessionManager.hpp"
 
 namespace
@@ -34,8 +35,8 @@ Json request(
 )
 {
     auto reply = router.route(frame, peer);
-    check(reply.has_value(), "missing response");
-    return Json::parse(*reply);
+    check(reply.size() == 1, "expected one response");
+    return Json::parse(reply.front());
 }
 
 constexpr auto join =
@@ -69,6 +70,76 @@ struct Peers
         return peer;
     }
 };
+
+void roomRoutes()
+{
+    Peers peers;
+    room::RoomManager rooms;
+    const auto router = app::makeRouter(
+        app::makeRoomHandlers(peers.players, rooms)
+    );
+    auto a = peers.bind({"a"});
+    auto b = peers.bind({"b"});
+    auto frames = router.route(
+        R"({"t":"room.create","rid":0,"mode":"coop","playerId":"b"})",
+        a
+    );
+    check(
+        frames.size() == 2,
+        "create must send reply and room state"
+    );
+    check(
+        Json::parse(frames[0]) == Json{{"t", "ok"}, {"rid", 0}},
+        "ack before state"
+    );
+    const auto state = Json::parse(frames[1]);
+    check(
+        state.at("t") == "room.state" && !state.contains("rid") &&
+            state.at("seats").at(0).at("playerId") == "a",
+        "untrusted creator"
+    );
+    const auto code = state.at("code").get<std::string>();
+    auto enter = Json{
+        {"t", "room.join"},
+        {"code", code},
+        {"playerId", "a"}};
+    frames = router.route(enter.dump(), b);
+    check(
+        frames.size() == 1 &&
+            Json::parse(frames[0]).at("seats").at(1).at("playerId") ==
+                "b",
+        "rid-less join must still send state"
+    );
+    check(
+        request(router, b, enter.dump()).at("code") ==
+            "ALREADY_IN_ROOM",
+        "duplicate membership"
+    );
+    auto old = a;
+    auto player = peers.players.findById("a");
+    auto replacement = std::make_shared<WebSocketSession>(
+        beast::tcp_stream(peers.io)
+    );
+    a.connection = replacement;
+    a.epoch = player->bind(replacement);
+    check(
+        request(router, old, R"({"t":"room.leave"})").at("msg") ==
+            "session replaced",
+        "stale connection left the room"
+    );
+    old.disconnect();
+    check(
+        router.route(R"({"t":"room.leave"})", a).empty() &&
+            !rooms.findByPlayer("a"),
+        "current connection failed to leave"
+    );
+    check(
+        request(router, b, R"({"t":"room.leave","rid":2})").at("t") ==
+                "ok" &&
+            !rooms.findByCode(code),
+        "room was not reclaimed"
+    );
+}
 
 void dispatchByType()
 {
@@ -156,7 +227,7 @@ void dispatchByType()
         "resync"
     );
     check(
-        !router.route(R"({"t":"room.leave"})", legacy),
+        router.route(R"({"t":"room.leave"})", legacy).empty(),
         "rid-less ok must not send a frame"
     );
     check(calls == 10, "exactly one handler per valid request");
@@ -335,7 +406,10 @@ void abortAndIsolation()
     silent.use([](MessageContext& ctx) { ctx.abort(); });
     silent.on("room.join", [&](MessageContext&) { ++reached; });
     SessionContext guest;
-    check(!silent.route(join, guest) && reached == 1, "silent abort");
+    check(
+        silent.route(join, guest).empty() && reached == 1,
+        "silent abort"
+    );
 }
 
 void registrationAndErrors()
@@ -402,6 +476,7 @@ int main()
 {
     try
     {
+        roomRoutes();
         dispatchByType();
         errors();
         middlewareOrder();

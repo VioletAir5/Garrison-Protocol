@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -32,7 +33,9 @@ public:
     );
 
     // 同时清理两张索引，返回移除的会话数。
-    std::size_t cleanupExpired(TimePoint now);
+    using ExpiryHandler = std::function<void(const std::string&)>;
+    std::size_t
+    cleanupExpired(TimePoint now, const ExpiryHandler& onExpire = {});
 
 private:
     std::unordered_map<std::string, Player> m_sessions;

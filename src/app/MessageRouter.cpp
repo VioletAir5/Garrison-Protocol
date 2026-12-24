@@ -17,7 +17,11 @@ Json error(
     return {{"t", "error"}, {"code", code}, {"msg", reason}};
 }
 
-std::optional<std::string> encode(Json reply, protocol::RequestId rid)
+std::vector<std::string> encode(
+    Json reply,
+    protocol::RequestId rid,
+    const std::vector<Json>& pushes = {}
+)
 {
     if (!reply.is_object() || !reply.contains("t") ||
         !reply.at("t").is_string())
@@ -26,12 +30,15 @@ std::optional<std::string> encode(Json reply, protocol::RequestId rid)
     if (rid)
         reply["rid"] = *rid;
     else
-    {
-        if (reply.at("t") == "ok")
-            return std::nullopt;
         reply.erase("rid");
-    }
-    return reply.dump();
+
+    std::vector<std::string> frames;
+    if (rid || reply.at("t") != "ok")
+        frames.push_back(reply.dump());
+    if (reply.at("t") != "error")
+        for (const auto& event : pushes)
+            frames.push_back(event.dump());
+    return frames;
 }
 
 void append(HandlerChain& chain, Handler handler)
@@ -98,7 +105,7 @@ void MessageRouter::on(std::string type, Handler handler)
     group("").on(std::move(type), std::move(handler));
 }
 
-std::optional<std::string> MessageRouter::route(
+std::vector<std::string> MessageRouter::route(
     std::string_view text, SessionContext& session
 ) const
 {
@@ -124,10 +131,11 @@ std::optional<std::string> MessageRouter::route(
         if (ctx.m_response)
             return encode(
                 std::move(*ctx.m_response),
-                message.requestId
+                message.requestId,
+                ctx.m_pushes
             );
         if (ctx.isAborted())
-            return std::nullopt;
+            return {};
         return encode(
             error("missing handler reply", "INTERNAL"),
             message.requestId

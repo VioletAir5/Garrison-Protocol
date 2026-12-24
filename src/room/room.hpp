@@ -57,6 +57,15 @@ public:
         return m_members.size();
     }
 
+    [[nodiscard]] std::size_t capacity() const
+    {
+        return m_taken.size();
+    }
+    [[nodiscard]] const auto& members() const
+    {
+        return m_members;
+    }
+
     // Borrowed until this member leaves or the room is destroyed.
     [[nodiscard]] const RoomMember*
     findMember(const PlayerId& playerId) const;

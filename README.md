@@ -7,7 +7,7 @@
 
 ## 基线
 
-本分支提供本机 HTTP 健康检查和 WebSocket 消息解码、路由、心跳和玩家身份恢复。凭证由 Linux / WSL 的 `getrandom` 生成。需要 CMake 3.20+、Boost 头文件、spdlog 开发包（Ubuntu 的 `libspdlog-dev`）、支持 C++20 协程的编译器和 Ninja。
+本分支提供本机 HTTP 健康检查和 WebSocket 消息解码、路由、心跳、玩家身份恢复和房间管理。凭证由 Linux / WSL 的 `getrandom` 生成。需要 CMake 3.20+、Boost 头文件、spdlog 开发包（Ubuntu 的 `libspdlog-dev`）、支持 C++20 协程的编译器和 Ninja。
 
 ```sh
 cmake -S . -B build -G Ninja
@@ -15,13 +15,13 @@ cmake --build build
 ./build/room_service
 ```
 
-在另一个终端执行 `curl -i http://127.0.0.1:8080/health`，预期返回 200 和 `{"status":"ok"}`。房间功能按演化路径在 `codex` 分支推进。
+在另一个终端执行 `curl -i http://127.0.0.1:8080/health`，预期返回 200 和 `{"status":"ok"}`。`master` 分支使用下文的 `t` 消息协议。
 
 ## WebSocket 消息解码
 
 服务地址为 `ws://127.0.0.1:8080/ws`。需要 nlohmann/json 3.11 或以上的 3.x 版本。未找到本地包时，CMake 在构建目录下载校验过的 3.11.3。
 
-发送 `{"t":"ping","rid":0,"c":123}` 可收到 `{"t":"pong","rid":0,"c":123,"s":1790000000000}`，其中 s 是回复时的 Unix 毫秒数。非法 JSON 返回 BAD_MSG，连接保持可用。身份确认前的合法房间命令返回 `hello required`。身份确认后，尚未接入的房间操作返回 `unsupported request`。
+发送 `{"t":"ping","rid":0,"c":123}` 可收到 `{"t":"pong","rid":0,"c":123,"s":1790000000000}`，其中 s 是回复时的 Unix 毫秒数。非法 JSON 返回 BAD_MSG，连接保持可用。身份确认前的合法房间命令返回 `hello required`。未进房时调用 `state.resync` 或 `room.leave` 返回 `NOT_IN_ROOM`。
 
 ### 玩家身份与重连
 
@@ -36,7 +36,38 @@ cmake --build build
 - 原连接仍在线时，`noReplace:true` 会拒绝接管。省略该字段时，新连接可接管，旧连接仍能 ping，受保护命令返回 `session replaced`。每条连接只允许一次成功握手。
 - 调试时依次看 `src/app/Hello.cpp`、`PlayerSession::bind()`、`MessageContext::bindPlayer()` 和 `requireAuth()`。连接保存当时的 `epoch`，每次绑定时玩家的代次加一。旧连接的关闭回调无法撤销新绑定。
 - 服务端检测到断线后开始计时，满 60 秒拒绝恢复，每 5 秒清理一次过期索引。凭证无效、过期或受在线保护时均返回 `resume rejected`。进程重启后原身份失效。
-- 本版只恢复内存身份，`gp.caps` 返回空数组。握手暂不支持 `gp.roomId` 或 `claimAt`，携带这些字段会收到 `unsupported hello option`。
+- 恢复成功且仍在房间时，先收到 `welcome`，再收到原房间的 `room.state`。`gp.caps` 返回空数组。握手暂不支持 `gp.roomId` 或 `claimAt`，携带这些字段会收到 `unsupported hello option`。
+
+### 两个客户端联调
+
+运行 `./build/room_service` 默认每间房有两个参战席位。四人测试用 `GARRISON_ROOM_CAPACITY=4 ./build/room_service`。容量由服务端设置，支持 2 和 4。观众不占席位。
+
+连接 A 依次发送两条消息，等待 `welcome` 后再建房。
+
+```jsonl
+{"t":"hello","name":"Alice","rid":1}
+{"t":"room.create","mode":"coop","rid":2}
+```
+
+建房成功后收到两帧。玩家 ID 和房码以下面的示例值代替。
+
+```jsonl
+{"t":"ok","rid":2}
+{"t":"room.state","code":"0001","mode":"coop","seats":[{"seat":0,"playerId":"p1","name":"Alice","connected":true},null],"spectatorCount":0}
+```
+
+连接 B 先握手，再用 A 收到的实际房码加入。观战时把 `room.join` 换成 `room.spectate`。
+
+```jsonl
+{"t":"hello","name":"Bob","rid":1}
+{"t":"room.join","code":"0001","rid":2}
+```
+
+- B 收到 `ok` 和 `room.state`。A 发送 `{"t":"state.resync","rid":3}` 获取最新席位和观众数。当前只向发起请求的连接发送状态，其他成员需要主动刷新。
+- B 用 `{"t":"room.leave","rid":4}` 主动退出。退出成功只回 `ok`。最后一名成员退出才销毁房间，观众也算成员。
+- 断开连接时保留席位。离线满 60 秒不能恢复，随后一次 5 秒周期的清理会释放席位。进程重启后房间和身份均丢失。
+- 未携带 `rid` 时省略 `ok`，状态帧和错误照常发送。当前不协商命令去重，带 `gp.commandId` 的房间写入会被拒绝。
+- 房间错误包括 `ALREADY_IN_ROOM`、`ROOM_FULL`、`ROOM_NOT_FOUND`、`NOT_IN_ROOM` 和 `ROOM_LIMIT`。同一身份只能属于一个房间。
 
 ### 消息路由
 
@@ -65,7 +96,7 @@ room.on("join", available(handlers.joinRoom));
 | g.ready、gp.counter.inc | ready、increment | 已绑定身份，已协商 cmd.v1、view.v1 和 counter.v1 |
 | gp.chat.send | sendChat | 已绑定身份，已协商 cmd.v1、view.v1 和 chat.v1 |
 
-`RouteHandlers` 用于接入业务函数。当前接入了心跳和身份握手。分发测试使用独立的测试处理函数。房间成员、角色、去重及回合检查留给业务层。
+`RouteHandlers` 用于接入业务函数。`src/app/RoomRoutes.cpp` 使用已确认的身份调用房间模块。处理函数通过 `ctx.reply()` 设置唯一回执，`ctx.push()` 追加不带 rid 的状态帧。路由返回有序帧列表，由当前连接的发送队列依次写出。
 
 服务使用 spdlog，日志带时间、级别和线程 ID。启动地址输出到 stdout，运行时诊断输出到 stderr。路由日志默认关闭，使用 `GARRISON_LOG_MESSAGES=1 ./build/room_service` 开启。每条路由日志仅记录进入调用链的消息类型、中止或完成状态及同步执行耗时（微秒）。
 
@@ -79,4 +110,4 @@ ctest --test-dir build --output-on-failure
 
 已验证 HTTP 路由、WebSocket 握手、文本与分片、双连接有序心跳回复、长连接配额回收、正常关闭与意外断开、断开后重新建立连接。单条最多 16 KiB，超限关闭码为 1009，二进制关闭码为 1003。
 
-当前只有一个线程执行 `io.run()`。独立的 [Room 模块](docs/room-practice.md) 已通过建房、加入、观战、补位、跨房间互斥和空房回收测试。WebSocket 房间指令目前只校验和路由，尚未调用该模块。已验证同名玩家隔离、断线恢复、在线接管保护和旧连接迟到关闭。房间恢复、广播和多线程执行尚未实现。
+当前只有一个线程执行 `io.run()`。独立的 [Room 模块](docs/room-practice.md) 已通过建房、加入、观战、补位、跨房间互斥和空房回收测试。WebSocket 已接入建房、加入、观战、退出、房间状态查询和重连恢复。已验证同名玩家隔离、断线恢复、在线接管保护和旧连接迟到关闭。主动广播、聊天、游戏回合、命令去重和多线程执行尚未实现。

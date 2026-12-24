@@ -3,6 +3,7 @@
 import json
 import socket
 import unittest
+from contextlib import ExitStack
 from http.client import HTTPConnection
 
 from websockets.exceptions import ConnectionClosed
@@ -107,8 +108,7 @@ class WebSocketTests(unittest.TestCase):
             second = self.request(b, name="甲")
             self.assertNotEqual(first["playerId"], second["playerId"])
             self.assertNotEqual(first["token"], second["token"])
-            # Auth passed. No room handler is installed yet.
-            self.assertEqual(self.request(a, "state.resync")["msg"], "unsupported request")
+            self.assertEqual(self.request(a, "state.resync")["code"], "NOT_IN_ROOM")
 
     def test_resume_after_disconnect(self):
         with session() as a:
@@ -129,17 +129,112 @@ class WebSocketTests(unittest.TestCase):
                 self.assertEqual(result["t"], "error")
                 self.assertNotIn(token, json.dumps(result))
                 self.assertEqual(self.request(b, "state.resync")["msg"], "hello required")
-                self.assertEqual(self.request(a, "state.resync")["msg"], "unsupported request")
+                self.assertEqual(self.request(a, "state.resync")["code"], "NOT_IN_ROOM")
             restored = self.request(b, name="乙", token=token)
             self.assertTrue(restored["resumed"])
             self.assertEqual(restored["playerId"], first["playerId"])
             self.assertEqual(self.request(a, "room.join", code="A123")["msg"], "session replaced")
             self.assertEqual(self.request(a, name="甲", token=token)["msg"], "already authenticated")
             a.close()
-            self.assertEqual(self.request(b, "state.resync")["msg"], "unsupported request")
+            self.assertEqual(self.request(b, "state.resync")["code"], "NOT_IN_ROOM")
             with session() as c:
                 self.assertEqual(self.request(c, name="丙", token=token, noReplace=True)["msg"],
                                  "resume rejected")
+
+    def room_state(self, ws):
+        state = json.loads(ws.recv(timeout=5))
+        self.assertEqual(state["t"], "room.state")
+        self.assertNotIn("rid", state)
+        self.assertRegex(state["code"], r"^[A-Z0-9]{4}$")
+        self.assertEqual(state["mode"], "coop")
+        for seat, entry in enumerate(state["seats"]):
+            if entry is not None:
+                self.assertEqual(entry["seat"], seat)
+                self.assertEqual(set(entry), {"playerId", "seat", "connected", "name"})
+        return state
+
+    def room_ok(self, ws, kind, **fields):
+        self.assertEqual(self.request(ws, kind, rid=0, **fields), {"t": "ok", "rid": 0})
+        return self.room_state(ws)
+
+    def test_room_membership(self):
+        with ExitStack() as stack:
+            def login(name):
+                ws = stack.enter_context(session())
+                return ws, self.request(ws, name=name)["playerId"]
+
+            host, host_id = login("host")
+            state = self.room_ok(host, "room.create", mode="coop", playerId="fake")
+            code = state["code"]
+            seats = state["seats"]
+            self.assertIn(len(seats), (2, 4))
+            self.assertEqual(seats[0]["playerId"], host_id)
+            self.assertEqual(seats[1:], [None] * (len(seats) - 1))
+            self.assertEqual(self.request(host, "room.create", mode="coop")["code"],
+                             "ALREADY_IN_ROOM")
+            others = []
+            for i in range(1, len(seats)):
+                peer, pid = login("peer" + str(i))
+                joined = self.room_ok(peer, "room.join", code=code.lower(), playerId=host_id)
+                self.assertEqual(joined["seats"][i]["playerId"], pid)
+                others.append(peer)
+
+            viewer, vid = login("viewer")
+            self.assertEqual(self.request(viewer, "room.join", code=code)["code"], "ROOM_FULL")
+            watched = self.room_ok(viewer, "room.spectate", code=code)
+            self.assertEqual(watched["spectatorCount"], 1)
+            self.assertNotIn(vid, json.dumps(watched))
+            self.assertEqual(self.room_ok(host, "state.resync"), watched)
+
+            outsider, _ = login("outsider")
+            another = self.room_ok(outsider, "room.create", mode="coop")
+            self.assertNotEqual(another["code"], code)
+            self.assertNotIn(host_id, json.dumps(another))
+            self.assertEqual(self.request(viewer, "room.join", code=another["code"])["code"],
+                             "ALREADY_IN_ROOM")
+            self.assertEqual(self.request(host, "room.leave", rid=9), {"t": "ok", "rid": 9})
+            self.assertEqual(self.request(host, "room.leave")["code"], "NOT_IN_ROOM")
+            for peer in others:
+                self.assertEqual(self.request(peer, "room.leave", rid=1)["t"], "ok")
+            self.assertEqual(self.room_ok(viewer, "state.resync")["seats"], [None] * len(seats))
+            self.assertEqual(self.request(viewer, "room.leave", rid=2)["t"], "ok")
+            self.assertEqual(self.request(host, "room.join", code=code)["code"], "ROOM_NOT_FOUND")
+            self.assertEqual(self.room_ok(outsider, "state.resync"), another)
+
+    def test_room_resume_and_stale_connection(self):
+        with session() as a, session() as b, session() as c:
+            auth = self.request(a, name="Alice")
+            original = self.room_ok(a, "room.create", mode="coop")
+            self.request(c, name="Watcher")
+            self.room_ok(c, "room.spectate", code=original["code"])
+            welcome = self.request(b, name="new", token=auth["token"], rid=2)
+            self.assertTrue(welcome["resumed"])
+            self.assertEqual(self.room_state(b)["seats"], original["seats"])
+            self.assertEqual(self.request(a, "room.leave", rid=3)["msg"], "session replaced")
+            a.close()
+            self.assertTrue(self.room_ok(c, "state.resync")["seats"][0]["connected"])
+            b.close()
+            self.assertFalse(self.room_ok(c, "state.resync")["seats"][0]["connected"])
+            with session() as d:
+                self.assertTrue(self.request(d, name="new", token=auth["token"])["resumed"])
+                self.assertEqual(self.room_state(d)["seats"], original["seats"])
+
+    def test_room_no_rid_and_unsupported_extensions(self):
+        with session() as ws:
+            self.request(ws, name="test")
+            denied = self.request(ws, "room.create", mode="coop", rid=4,
+                                  gp={"commandId": "create-1"})
+            self.assertEqual(denied["code"], "BAD_MSG")
+            ws.send(json.dumps({"t": "room.create", "mode": "coop"}))
+            initial = self.room_state(ws)
+            denied = self.request(ws, "room.leave", rid=5,
+                                  gp={"commandId": "leave-1", "roomId": "wrong"})
+            self.assertEqual(denied["code"], "BAD_MSG")
+            self.assertEqual(self.room_ok(ws, "state.resync"), initial)
+            ws.send(json.dumps({"t": "room.leave"}))
+            ws.send(ping(12))
+            self.check_pong(ws, 12)
+            self.assertEqual(self.request(ws, "state.resync", rid=6)["code"], "NOT_IN_ROOM")
 
     def test_text_and_fragments(self):
         with session() as ws:

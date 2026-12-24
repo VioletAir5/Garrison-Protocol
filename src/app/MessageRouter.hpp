@@ -1,9 +1,9 @@
 #pragma once
 
-#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "app/MessageContext.hpp"
 
@@ -38,7 +38,8 @@ public:
     void on(std::string type, Handler handler);
     [[nodiscard]] RouterGroup group(std::string prefix) &;
 
-    [[nodiscard]] std::optional<std::string>
+    // Frames for this connection in wire order: reply, then pushes.
+    [[nodiscard]] std::vector<std::string>
     route(std::string_view text, SessionContext& session) const;
 
 private:

@@ -1,6 +1,13 @@
 #pragma once
 
+#include <cstddef>
+
 #include "app/MessageRouter.hpp"
+
+namespace room
+{
+class RoomManager;
+}
 
 namespace session
 {
@@ -26,6 +33,12 @@ struct RouteHandlers
     Handler increment;
     Handler sendChat;
 };
+
+[[nodiscard]] RouteHandlers makeRoomHandlers(
+    session::SessionManager& sessions,
+    room::RoomManager& rooms,
+    std::size_t capacity = 2
+);
 
 [[nodiscard]] MessageRouter makeRouter(
     const RouteHandlers& handlers = {}, bool logMessages = false

@@ -207,9 +207,20 @@ struct Fixture
         auto live = q->bind(b);
         auto old = p->bind(a);
         check(p->disconnect(old, now), "断线失败");
-        check(manager.cleanupExpired(now + 59s) == 0, "提前清理");
+        std::size_t notifications = 0;
+        auto onExpire = [&](const std::string& id)
+        {
+            check(id == "p1", "过期通知传错玩家");
+            ++notifications;
+        };
         check(
-            manager.cleanupExpired(now + 60s) == 1,
+            manager.cleanupExpired(now + 59s, onExpire) == 0 &&
+                notifications == 0,
+            "提前清理"
+        );
+        check(
+            manager.cleanupExpired(now + 60s, onExpire) == 1 &&
+                notifications == 1,
             "截止点未移除过期会话"
         );
         check(
@@ -220,7 +231,11 @@ struct Fixture
             manager.findByToken("t2") == q && q->isCurrent(live),
             "清理误伤在线玩家"
         );
-        check(manager.cleanupExpired(now + 61s) == 0, "重复移除");
+        check(
+            manager.cleanupExpired(now + 61s, onExpire) == 0 &&
+                notifications == 1,
+            "重复移除"
+        );
     }
 };
 } // namespace

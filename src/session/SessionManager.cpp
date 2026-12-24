@@ -60,7 +60,9 @@ SessionManager::Player SessionManager::resume(
     return player;
 }
 
-std::size_t SessionManager::cleanupExpired(TimePoint now)
+std::size_t SessionManager::cleanupExpired(
+    TimePoint now, const ExpiryHandler& onExpire
+)
 {
     return std::erase_if(
         m_sessions,
@@ -69,6 +71,8 @@ std::size_t SessionManager::cleanupExpired(TimePoint now)
             const auto& player = entry.second;
             if (!player->expired(now))
                 return false;
+            if (onExpire)
+                onExpire(player->playerId());
             m_tokenIndex.erase(player->token());
             return true;
         }

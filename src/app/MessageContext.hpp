@@ -65,6 +65,7 @@ public:
     }
 
     void reply(nlohmann::json response);
+    void push(nlohmann::json event);
     void error(std::string code, std::string message);
     void abortWithError(std::string code, std::string message);
 
@@ -82,5 +83,6 @@ private:
     std::size_t m_index = 0;
     bool m_aborted = false;
     std::optional<nlohmann::json> m_response;
+    std::vector<nlohmann::json> m_pushes;
 };
 } // namespace app

@@ -1,5 +1,6 @@
 #include "app/Routes.hpp"
 #include "net/WebSocketSession.hpp"
+#include "room/RoomManager.hpp"
 #include "session/SessionManager.hpp"
 
 #include <chrono>
@@ -150,14 +151,19 @@ net::awaitable<void> listen(
     }
 }
 
-net::awaitable<void> cleanupSessions(session::SessionManager& sessions)
+net::awaitable<void> cleanupSessions(
+    session::SessionManager& sessions, room::RoomManager& rooms
+)
 {
     net::steady_timer timer(co_await net::this_coro::executor);
     for (;;)
     {
         timer.expires_after(std::chrono::seconds(5));
         co_await timer.async_wait(net::use_awaitable);
-        sessions.cleanupExpired(session::PlayerSession::Clock::now());
+        sessions.cleanupExpired(
+            session::PlayerSession::Clock::now(),
+            [&rooms](const std::string& id) { (void)rooms.leaveRoom(id); }
+        );
     }
 }
 
@@ -173,8 +179,18 @@ int main()
         const auto* log = std::getenv("GARRISON_LOG_MESSAGES");
         // Sessions, routing and cleanup all run on this one io thread.
         session::SessionManager sessions;
+        room::RoomManager rooms;
+        const auto* setting = std::getenv("GARRISON_ROOM_CAPACITY");
+        const std::string_view capacity = setting ? setting : "2";
+        if (capacity != "2" && capacity != "4")
+        {
+            spdlog::error("GARRISON_ROOM_CAPACITY must be 2 or 4");
+            return 1;
+        }
         const auto router = app::makeRouter(
-            {.hello = app::makeHelloHandler(sessions)},
+            app::makeRoomHandlers(
+                sessions, rooms, capacity == "4" ? 4 : 2
+            ),
             log && std::string_view(log) == "1"
         );
         net::io_context io;
@@ -195,7 +211,7 @@ int main()
                 }
             }
         );
-        net::co_spawn(io, cleanupSessions(sessions), net::detached);
+        net::co_spawn(io, cleanupSessions(sessions, rooms), net::detached);
         io.run();
     }
     catch (const std::exception& error)

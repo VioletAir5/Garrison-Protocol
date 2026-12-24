@@ -145,10 +145,8 @@ WebSocketSession::readLoop(const MessageHandler& handler)
 
         m_readBuffer.consume(m_readBuffer.size());
 
-        if (auto reply = handler(message))
-        {
-            send(std::move(*reply));
-        }
+        for (auto& frame : handler(message))
+            send(std::move(frame));
     }
 }
 

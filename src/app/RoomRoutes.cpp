@@ -1,6 +1,9 @@
 #include <string>
+#include <unordered_set>
 #include <utility>
 
+#include "app/RoomBroadcaster.hpp"
+#include "app/RoomState.hpp"
 #include "app/Routes.hpp"
 #include "room/RoomManager.hpp"
 #include "session/SessionManager.hpp"
@@ -10,7 +13,6 @@ namespace app
 namespace
 {
 using room::RoomResult;
-using Json = nlohmann::json;
 
 void reject(MessageContext& ctx, RoomResult result)
 {
@@ -38,40 +40,6 @@ void reject(MessageContext& ctx, RoomResult result)
     }
 }
 
-// Public room metadata only. Never serialize a PlayerSession or
-// Participant directly. The spectator count keeps the frame bounded.
-Json roomState(
-    const room::Room& room, const session::SessionManager& sessions
-)
-{
-    Json seats = Json::array();
-    for (std::size_t i = 0; i < room.capacity(); ++i)
-        seats.push_back(nullptr);
-
-    std::size_t spectators = 0;
-    for (const auto& [id, member] : room.members())
-    {
-        const auto* participant = member.participant();
-        if (!participant)
-        {
-            ++spectators;
-            continue;
-        }
-        auto player = sessions.findById(id);
-        seats.at(participant->seat) = {
-            {"seat", participant->seat},
-            {"playerId", id},
-            {"name", player ? player->name() : ""},
-            {"connected", player && player->connection()}};
-    }
-    return {
-        {"t", "room.state"},
-        {"code", room.code()},
-        {"mode", "coop"},
-        {"seats", std::move(seats)},
-        {"spectatorCount", spectators}};
-}
-
 // A command ID is a promise of deduplication. Until cmd.v1 is
 // negotiated, do not accept extended writes as legacy commands.
 Handler legacyWrite(Handler handler)
@@ -88,39 +56,93 @@ Handler legacyWrite(Handler handler)
 }
 } // namespace
 
-RouteHandlers makeRoomHandlers(
-    session::SessionManager& sessions,
-    room::RoomManager& rooms,
-    std::size_t capacity
-)
+void RoomRoutes::presenceChanged(const std::string& id) const
+{
+    const auto* room = m_rooms.findByPlayer(id);
+    if (!room)
+        return;
+    // Retained spectators still count. Only seats expose connected.
+    const auto* member = room->findMember(id);
+    if (member && member->participant())
+        (void)m_broadcaster.publish(*room, id);
+}
+
+void RoomRoutes::disconnect(SessionContext& context) const
+{
+    if (context.disconnect())
+        presenceChanged(context.playerId);
+}
+
+void RoomRoutes::cleanupExpired(session::PlayerSession::TimePoint now
+) const
+{
+    // Remove all expired members before publishing once per room.
+    std::unordered_set<room::RoomID> changed;
+    m_sessions.cleanupExpired(
+        now,
+        [this, &changed](const std::string& id)
+        {
+            if (const auto* room = m_rooms.findByPlayer(id))
+            {
+                const auto roomId = room->id();
+                if (m_rooms.leaveRoom(id) == RoomResult::Ok)
+                    changed.insert(roomId);
+            }
+        }
+    );
+    for (auto roomId : changed)
+    {
+        if (const auto* room = m_rooms.findRoom(roomId))
+            (void)m_broadcaster.publish(*room);
+    }
+}
+
+RouteHandlers RoomRoutes::handlers(std::size_t capacity) const
 {
     RouteHandlers handlers;
-    handlers.hello = [hello = makeHelloHandler(sessions),
-                      &rooms,
-                      &sessions](MessageContext& ctx)
+    handlers.hello =
+        [*this,
+         hello = makeHelloHandler(m_sessions)](MessageContext& ctx)
     {
+        const auto& fields = ctx.message().fields;
+        bool wasOffline = false;
+        if (auto token = fields.find("token"); token != fields.end())
+        {
+            const auto& key = token->get_ref<const std::string&>();
+            auto prior = m_sessions.findByToken(key);
+            wasOffline = prior && prior->disconnectedAt();
+        }
+
         hello(ctx);
         if (ctx.isAborted())
             return;
-        if (const auto* room = rooms.findByPlayer(
-                ctx.session().playerId
-            ))
-            ctx.push(roomState(*room, sessions));
+        const auto& id = ctx.session().playerId;
+        if (const auto* room = m_rooms.findByPlayer(id))
+        {
+            ctx.push(roomState(*room, m_sessions));
+            if (wasOffline)
+                presenceChanged(id);
+        }
     };
 
-    auto sync = [&rooms, &sessions](MessageContext& ctx)
+    auto sync = [*this](MessageContext& ctx) -> const room::Room*
     {
-        const auto* room = rooms.findByPlayer(ctx.session().playerId);
+        const auto& id = ctx.session().playerId;
+        const auto* room = m_rooms.findByPlayer(id);
         if (!room)
-            return reject(ctx, RoomResult::NotInRoom);
-        ctx.push(roomState(*room, sessions));
+        {
+            reject(ctx, RoomResult::NotInRoom);
+            return nullptr;
+        }
+        ctx.push(roomState(*room, m_sessions));
         ctx.reply({{"t", "ok"}});
+        return room;
     };
     handlers.resync = sync;
     handlers.createRoom = legacyWrite(
-        [&rooms, capacity, sync](MessageContext& ctx)
+        [*this, capacity, sync](MessageContext& ctx)
         {
-            const auto result = rooms.createRoom(
+            const auto result = m_rooms.createRoom(
                 ctx.session().playerId,
                 capacity
             );
@@ -130,35 +152,39 @@ RouteHandlers makeRoomHandlers(
         }
     );
 
-    auto enter = [&rooms, sync](room::JoinAs role)
+    auto enter = [*this, sync](room::JoinAs role)
     {
         return legacyWrite(
-            [&rooms, role, sync](MessageContext& ctx)
+            [*this, role, sync](MessageContext& ctx)
             {
                 const auto& fields = ctx.message().fields;
                 const auto& code = fields.at("code")
                                        .get_ref<const std::string&>();
-                const auto result = rooms.joinRoom(
-                    ctx.session().playerId,
-                    code,
-                    role
-                );
+                const auto& id = ctx.session().playerId;
+                const auto result = m_rooms.joinRoom(id, code, role);
                 if (result != RoomResult::Ok)
                     return reject(ctx, result);
-                sync(ctx);
+                if (const auto* room = sync(ctx))
+                    (void)m_broadcaster.publish(*room, id);
             }
         );
     };
     handlers.joinRoom = enter(room::JoinAs::Player);
     handlers.spectate = enter(room::JoinAs::Spectator);
     handlers.leaveRoom = legacyWrite(
-        [&rooms](MessageContext& ctx)
+        [*this](MessageContext& ctx)
         {
             const auto& id = ctx.session().playerId;
-            const auto result = rooms.leaveRoom(id);
+            const auto* before = m_rooms.findByPlayer(id);
+            if (!before)
+                return reject(ctx, RoomResult::NotInRoom);
+            const auto roomId = before->id();
+            const auto result = m_rooms.leaveRoom(id);
             if (result != RoomResult::Ok)
                 return reject(ctx, result);
             ctx.reply({{"t", "ok"}});
+            if (const auto* remaining = m_rooms.findRoom(roomId))
+                (void)m_broadcaster.publish(*remaining);
         }
     );
     return handlers;

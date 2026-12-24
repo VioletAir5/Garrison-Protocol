@@ -49,6 +49,8 @@ add_library(garrison_router STATIC
     src/app/Routes.cpp
     src/app/Hello.cpp
     src/app/RoomRoutes.cpp
+    src/app/RoomState.cpp
+    src/app/RoomBroadcaster.cpp
 )
 target_link_libraries(garrison_router PUBLIC garrison_protocol garrison_session garrison_room PRIVATE spdlog::spdlog)
 
@@ -65,6 +67,13 @@ target_link_libraries(demo PRIVATE Boost::headers Threads::Threads)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(broadcast_test tests/BroadcastTest.cpp)
+    target_link_libraries(broadcast_test PRIVATE
+        garrison_router garrison_net Threads::Threads
+    )
+
+    add_test(NAME broadcast COMMAND broadcast_test)
+
     add_executable(room_test tests/RoomTest.cpp)
     target_link_libraries(room_test PRIVATE garrison_room)
     add_test(NAME room COMMAND room_test)

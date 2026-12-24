@@ -144,7 +144,7 @@ class WebSocketTests(unittest.TestCase):
     def room_state(self, ws):
         state = json.loads(ws.recv(timeout=5))
         self.assertEqual(state["t"], "room.state")
-        self.assertNotIn("rid", state)
+        self.assertEqual(set(state), {"t", "code", "mode", "seats", "spectatorCount"})
         self.assertRegex(state["code"], r"^[A-Z0-9]{4}$")
         self.assertEqual(state["mode"], "coop")
         for seat, entry in enumerate(state["seats"]):
@@ -177,6 +177,8 @@ class WebSocketTests(unittest.TestCase):
                 peer, pid = login("peer" + str(i))
                 joined = self.room_ok(peer, "room.join", code=code.lower(), playerId=host_id)
                 self.assertEqual(joined["seats"][i]["playerId"], pid)
+                for member in [host, *others]:
+                    self.assertEqual(self.room_state(member), joined)
                 others.append(peer)
 
             viewer, vid = login("viewer")
@@ -184,6 +186,8 @@ class WebSocketTests(unittest.TestCase):
             watched = self.room_ok(viewer, "room.spectate", code=code)
             self.assertEqual(watched["spectatorCount"], 1)
             self.assertNotIn(vid, json.dumps(watched))
+            for member in [host, *others]:
+                self.assertEqual(self.room_state(member), watched)
             self.assertEqual(self.room_ok(host, "state.resync"), watched)
 
             outsider, _ = login("outsider")
@@ -194,8 +198,17 @@ class WebSocketTests(unittest.TestCase):
                              "ALREADY_IN_ROOM")
             self.assertEqual(self.request(host, "room.leave", rid=9), {"t": "ok", "rid": 9})
             self.assertEqual(self.request(host, "room.leave")["code"], "NOT_IN_ROOM")
-            for peer in others:
+            watched["seats"][0] = None
+            for member in [*others, viewer]:
+                self.assertEqual(self.room_state(member), watched)
+            for i, peer in enumerate(others, 1):
                 self.assertEqual(self.request(peer, "room.leave", rid=1)["t"], "ok")
+                watched["seats"][i] = None
+                for member in [*others[i:], viewer]:
+                    self.assertEqual(self.room_state(member), watched)
+            for member in [host, *others]:
+                member.send(ping(99))
+                self.check_pong(member, 99)
             self.assertEqual(self.room_ok(viewer, "state.resync")["seats"], [None] * len(seats))
             self.assertEqual(self.request(viewer, "room.leave", rid=2)["t"], "ok")
             self.assertEqual(self.request(host, "room.join", code=code)["code"], "ROOM_NOT_FOUND")
@@ -206,18 +219,50 @@ class WebSocketTests(unittest.TestCase):
             auth = self.request(a, name="Alice")
             original = self.room_ok(a, "room.create", mode="coop")
             self.request(c, name="Watcher")
-            self.room_ok(c, "room.spectate", code=original["code"])
+            watched = self.room_ok(c, "room.spectate", code=original["code"])
+            self.assertEqual(self.room_state(a), watched)
             welcome = self.request(b, name="new", token=auth["token"], rid=2)
             self.assertTrue(welcome["resumed"])
-            self.assertEqual(self.room_state(b)["seats"], original["seats"])
+            self.assertEqual(self.room_state(b), watched)
+            # A live takeover does not change public presence. The next
+            # membership update must reach only the replacement.
+            self.assertEqual(self.request(c, "room.leave", rid=10)["t"], "ok")
+            self.assertEqual(self.room_state(b), original)
+            self.assertEqual(self.room_ok(c, "room.spectate", code=original["code"]), watched)
+            self.assertEqual(self.room_state(b), watched)
             self.assertEqual(self.request(a, "room.leave", rid=3)["msg"], "session replaced")
             a.close()
             self.assertTrue(self.room_ok(c, "state.resync")["seats"][0]["connected"])
             b.close()
-            self.assertFalse(self.room_ok(c, "state.resync")["seats"][0]["connected"])
+            offline = self.room_state(c)
+            self.assertFalse(offline["seats"][0]["connected"])
+            self.assertEqual(offline["seats"][0]["playerId"], auth["playerId"])
             with session() as d:
                 self.assertTrue(self.request(d, name="new", token=auth["token"])["resumed"])
-                self.assertEqual(self.room_state(d)["seats"], original["seats"])
+                self.assertEqual(self.room_state(d), watched)
+                self.assertEqual(self.room_state(c), watched)
+                for member in (c, d):
+                    member.send(ping(101))
+                    self.check_pong(member, 101)
+
+    def test_spectator_resume_is_private(self):
+        with session() as host, session() as viewer, session() as replacement:
+            self.request(host, name="host")
+            code = self.room_ok(host, "room.create", mode="coop")["code"]
+            auth = self.request(viewer, name="watcher")
+            watched = self.room_ok(viewer, "room.spectate", code=code)
+            self.assertEqual(self.room_state(host), watched)
+            viewer.close()
+            self.assertTrue(self.request(replacement, name="watcher",
+                                         token=auth["token"])["resumed"])
+            self.assertEqual(self.room_state(replacement), watched)
+            # The retained spectator count never changed.
+            host.send(ping(102))
+            self.check_pong(host, 102)
+            replacement.send(json.dumps({"t": "room.leave"}))
+            self.assertEqual(self.room_state(host)["spectatorCount"], 0)
+            replacement.send(ping(103))
+            self.check_pong(replacement, 103)
 
     def test_room_no_rid_and_unsupported_extensions(self):
         with session() as ws:

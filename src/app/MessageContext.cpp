@@ -5,13 +5,14 @@
 
 namespace app
 {
-void SessionContext::disconnect()
+bool SessionContext::disconnect()
 {
     if (auto current = player.lock())
-        (void)current->disconnect(
+        return current->disconnect(
             epoch,
             session::PlayerSession::Clock::now()
         );
+    return false;
 }
 
 void MessageContext::bindPlayer(

@@ -1,3 +1,4 @@
+#include <chrono>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -10,6 +11,7 @@
 
 #include "net/WebSocketSession.hpp"
 
+#include "app/RoomBroadcaster.hpp"
 #include "app/Routes.hpp"
 #include "room/RoomManager.hpp"
 #include "session/SessionManager.hpp"
@@ -75,9 +77,17 @@ void roomRoutes()
 {
     Peers peers;
     room::RoomManager rooms;
-    const auto router = app::makeRouter(
-        app::makeRoomHandlers(peers.players, rooms)
+    std::vector<app::RoomBroadcaster::Connection> targets;
+    const app::RoomBroadcaster broadcaster(
+        peers.players,
+        [&](const auto& conn, const std::string&)
+        {
+            targets.push_back(conn);
+            return false; // A rejection must not undo the command.
+        }
     );
+    const app::RoomRoutes routes(peers.players, rooms, broadcaster);
+    const auto router = app::makeRouter(routes.handlers());
     auto a = peers.bind({"a"});
     auto b = peers.bind({"b"});
     auto frames = router.route(
@@ -127,7 +137,12 @@ void roomRoutes()
             "session replaced",
         "stale connection left the room"
     );
-    old.disconnect();
+    routes.disconnect(old);
+    check(
+        targets.size() == 1 &&
+            targets.front() == peers.connections[0],
+        "only a successful join should notify the host"
+    );
     check(
         router.route(R"({"t":"room.leave"})", a).empty() &&
             !rooms.findByPlayer("a"),
@@ -138,6 +153,66 @@ void roomRoutes()
                 "ok" &&
             !rooms.findByCode(code),
         "room was not reclaimed"
+    );
+    check(
+        targets.size() == 2 && targets.back() == peers.connections[1],
+        "only the remaining member should see the departure"
+    );
+}
+
+void expiryBroadcast()
+{
+    using namespace std::chrono_literals;
+    using room::RoomResult;
+    Peers peers;
+    room::RoomManager rooms;
+    auto a = peers.bind({"a"});
+    auto b = peers.bind({"b"});
+    auto watcher = peers.bind({"viewer"});
+    check(rooms.createRoom("a") == RoomResult::Ok, "create");
+    const auto code = rooms.findByPlayer("a")->code();
+    check(
+        rooms.joinRoom("b", code, room::JoinAs::Player) ==
+                RoomResult::Ok &&
+            rooms.joinRoom("viewer", code, room::JoinAs::Spectator) ==
+                RoomResult::Ok,
+        "join"
+    );
+    std::vector<Json> updates;
+    const app::RoomBroadcaster broadcaster(
+        peers.players,
+        [&](const auto& conn, const std::string& frame)
+        {
+            if (conn == watcher.connection.lock())
+                updates.push_back(Json::parse(frame));
+            return true;
+        }
+    );
+    const app::RoomRoutes routes(peers.players, rooms, broadcaster);
+    routes.disconnect(a);
+    routes.disconnect(b);
+    routes.disconnect(b);
+    const auto lastClose = *peers.players.findById("b")
+                                ->disconnectedAt();
+    routes.cleanupExpired(lastClose);
+    check(
+        updates.size() == 2 &&
+            !updates.back()["seats"][1]["connected"].get<bool>(),
+        "duplicate close or premature expiry"
+    );
+    routes.cleanupExpired(lastClose + 60s);
+    check(
+        updates.size() == 3 &&
+            updates.back().at("seats") ==
+                Json::array({nullptr, nullptr}) &&
+            updates.back().at("spectatorCount") == 1,
+        "one final snapshot per affected room"
+    );
+    routes.disconnect(watcher);
+    routes.cleanupExpired(lastClose + 121s);
+    check(
+        rooms.size() == 0 && updates.size() == 3,
+        "empty room retained"
     );
 }
 
@@ -477,6 +552,7 @@ int main()
     try
     {
         roomRoutes();
+        expiryBroadcast();
         dispatchByType();
         errors();
         middlewareOrder();

@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>房间联调台 · Garrison Protocol</title>
+<style>
+  :root {
+    --ink:#16293e; --muted:#586a7c; --line:#d6dfe6; --teal:#00695c;
+    --paper:#fff; --mono:Consolas,"SFMono-Regular",monospace;
+  }
+  * { box-sizing:border-box }
+  body { margin:0; background:#f4f6f8; color:var(--ink); font:14px/1.55 "Microsoft YaHei UI","PingFang SC",sans-serif }
+  main { width:min(1216px,94%); margin:30px auto }
+  header,.bar,.row,nav { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+  header { margin-bottom:23px }
+  svg { color:var(--teal); width:38px; height:42px }
+  h1,h2,p { margin:0 }
+  h1 { font-size:24px; line-height:1.24 }
+  h2 { font-size:17px }
+  small { font:700 11px var(--mono); letter-spacing:2px; color:var(--teal) }
+  code,.mono { font:14px var(--mono) }
+  header code { color:var(--muted); margin-left:auto }
+  button,input,select { font:inherit; color:inherit; background:var(--paper); border:1px solid #bac8d3; border-radius:6px; padding:7px 12px }
+  button { cursor:pointer; white-space:nowrap; font-weight:600 }
+  button:hover:enabled { background:#edf5f5; border-color:var(--teal); color:var(--teal) }
+  button:disabled { opacity:.5; cursor:default }
+  :focus-visible { outline:3px solid #2786c9; outline-offset:2px }
+  button.primary { background:var(--teal); color:white; border-color:var(--teal) }
+  button.primary:hover:enabled { background:#005548; color:white }
+  button.link { padding:4px; border:0; background:none; color:var(--teal) }
+  .bar { padding:14px 0; border-block:1px solid var(--line) }
+  label { font-weight:600 }
+  input { width:108px; font:bold 18px var(--mono); text-transform:uppercase; text-align:center; letter-spacing:3px }
+  input::placeholder { font:14px sans-serif; letter-spacing:0 }
+  #hint { color:var(--muted); flex:1; min-width:210px }
+  #clients { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)); margin:18px 0 }
+  article { min-width:0; border:1px solid var(--line); background:var(--paper); border-radius:10px; padding:16px }
+  .tag { display:inline-grid; place-items:center; width:30px; height:30px; border-radius:6px; background:var(--tint); color:var(--tone); font:bold 17px var(--mono) }
+  .status { margin-left:auto; font-size:13px; color:var(--muted) }
+  .status::before,.online::before,.offline::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; background:currentColor }
+  .live,.online { color:var(--teal) }
+  .offline,.error { color:#ac3e28 }
+  .meta { margin:14px 0 10px; min-height:32px; color:var(--muted); font-size:13px }
+  .meta button { font:700 19px var(--mono); letter-spacing:2px; padding-left:0 }
+  .count { margin-left:auto }
+  .seats { min-height:84px; display:grid; align-content:center; border-block:1px solid #e4e9ed; color:var(--muted) }
+  .seat { display:flex; align-items:center; gap:10px; min-height:41px; font-size:13px }
+  .seat b { color:var(--ink); overflow-wrap:anywhere; flex:1; font-size:14px }
+  .seat + .seat { border-top:1px dashed var(--line) }
+  .empty { text-align:center; color:var(--muted) }
+  .actions { display:flex; gap:8px; margin-top:16px }
+  .actions button { flex:1; padding-inline:6px }
+  .message { margin-top:10px; min-height:21px; font-size:13px; color:var(--muted); overflow-wrap:anywhere }
+  .message.error { color:#a13421 }
+  section.trace { border-radius:10px; background:#112032; color:#edf3f9; overflow:hidden }
+  nav { padding:12px 16px; border-bottom:1px solid #334458 }
+  nav h2 { margin-right:auto; font-size:15px }
+  nav select,nav button { background:#1c3046; padding:4px 10px; border-color:#506479; font-size:13px }
+  #log { overflow:auto; height:clamp(210px,32vh,430px); padding:4px 15px 10px; font:13px/1.7 var(--mono) }
+  details { border-bottom:1px solid #233448 }
+  summary { cursor:pointer; display:flex; align-items:center; gap:14px; padding:5px 0 }
+  summary::before { content:"›"; color:#b3c5d7; font-size:16px }
+  details[open] summary::before { transform:rotate(90deg) }
+  time,.detail { color:#b5c6d8 }
+  .tx { color:#91cbff }
+  .rx { color:#75e6c9 }
+  .bad { color:#ffaf94 }
+  .detail { overflow-wrap:anywhere }
+  summary b { width:42px; flex:none }
+  summary strong { min-width:140px }
+  pre { margin:0 0 10px 24px; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit }
+  footer { color:var(--muted); margin-top:10px; font-size:13px }
+  @media(max-width:720px) {
+    main { margin:16px auto; width:92% }
+    header { margin-bottom:14px }
+    header code { width:100%; margin:0 }
+    h1 { font-size:21px }
+    .bar { gap:8px }
+    #hint { order:3; flex-basis:100% }
+    #demo { flex:1 }
+    button,nav select,nav button { min-height:40px }
+    .meta button { min-height:30px }
+    nav { gap:6px; padding:10px }
+    #log { padding:4px 10px; font-size:12px }
+    summary { gap:7px; flex-wrap:wrap }
+    summary strong { min-width:0 }
+    .detail { width:100%; padding-left:12px }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg viewBox="0 0 40 44" fill="none" aria-hidden="true">
+      <path fill="currentColor" d="M2 3h8v7h6V3h8v7h6V3h8v20q-1 11-18 19Q3 34 2 23z"/>
+      <path stroke="white" stroke-width="3" d="M28 18H14v10h12v-5h-6"/>
+    </svg>
+    <div><small>GARRISON PROTOCOL</small><h1>房间联调台</h1></div>
+    <code>ws://127.0.0.1:8080/ws</code>
+    <button id="add">＋ 添加客户端</button>
+  </header>
+  <div class="bar">
+    <label for="code">目标房码</label>
+    <input id="code" placeholder="自动填入" maxlength="4" autocomplete="off" spellcheck="false">
+    <p id="hint" role="status">从 A 建房，B 加入，C 观战。也可以逐端操作。</p>
+    <button id="demo" class="primary">一键组房</button>
+  </div>
+  <div id="clients"></div>
+  <section class="trace">
+    <nav>
+      <h2>消息记录</h2>
+      <select id="filter" aria-label="筛选客户端"><option value="">全部客户端</option></select>
+      <button id="clear">清空</button>
+    </nav>
+    <div id="log"></div>
+  </section>
+  <footer>点击房码切换加入目标。展开消息查看 JSON，凭证已隐藏。断线保留身份 60 秒，刷新页面会丢失凭证。</footer>
+</main>
+<template id="client">
+  <article>
+    <div class="row">
+      <span class="tag"></span><h2></h2><span class="status"></span>
+      <button class="link toggle">连接</button>
+    </div>
+    <div class="row meta">
+      <button class="link source" title="用这个房码作为加入目标"></button>
+      <span class="role"></span>
+      <span class="count"></span>
+    </div>
+    <div class="seats"></div>
+    <div class="actions"></div>
+    <p class="message" role="status"></p>
+  </article>
+</template>
+<script>
+'use strict';
+const $ = selector => document.querySelector(selector);
+const clients = [];
+const code = $('#code');
+const log = $('#log');
+let running = false;
+
+function record(id, direction, frame) {
+  const row = document.createElement('details');
+  row.dataset.id = id;
+  row.hidden = !!$('#filter').value && $('#filter').value !== id;
+  const {token, ...safe} = frame;
+  if (token) safe.token = '***';
+  const info = frame.t === 'room.state'
+    ? [frame.code, ...frame.seats.map(s => s ? s.name + (s.connected ? '' : ' (离线)') : '空席'), '观众 ' + frame.spectatorCount].join(' · ')
+    : [frame.rid != null ? 'rid=' + frame.rid : '', frame.name, frame.code, frame.msg].filter(Boolean).join('  ');
+  const summary = document.createElement('summary');
+  const tone = frame.t === 'error' ? 'bad' : direction === '↑' ? 'tx' : 'rx';
+  for (const [tag, text, cls] of [
+    ['time', new Date().toTimeString().slice(0,8), ''],
+    ['b', id + ' ' + direction, tone], ['strong', frame.t, tone], ['span', info, 'detail']
+  ]) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    el.className = cls;
+    summary.append(el);
+  }
+  const pre = document.createElement('pre');
+  pre.textContent = JSON.stringify(safe, null, 2);
+  row.append(summary, pre);
+  log.prepend(row);
+  if (log.childElementCount > 300) log.lastElementChild.remove();
+}
+
+$('#filter').onchange = e => {
+  for (const row of log.children) row.hidden = !!e.target.value && row.dataset.id !== e.target.value;
+};
+$('#clear').onclick = () => log.replaceChildren();
+
+function render() {
+  clients.forEach(c => c.draw());
+  $('#demo').disabled = running || clients.slice(0,3).some(c => !c.ready || c.pending || c.room);
+  code.disabled = running;
+}
+
+class Client {
+  constructor(name) {
+    this.id = String.fromCharCode(65 + clients.length);
+    this.name = name;
+    this.rid = 0;
+    this.states = 0;
+    this.node = $('#client').content.firstElementChild.cloneNode(true);
+    this.get = sel => this.node.querySelector(sel);
+    this.get('h2').textContent = name;
+    this.get('.tag').textContent = this.id;
+    const [tone,tint] = [['#00695c','#dbf3ed'],['#275da3','#e1edfe'],['#94461e','#ffebd9']][clients.length % 3];
+    this.node.style.setProperty('--tone',tone);
+    this.node.style.setProperty('--tint',tint);
+    this.get('.toggle').onclick = () => this.ws ? this.ws.close() : this.connect();
+    this.get('.source').onclick = () => { code.value = this.room.code; };
+    $('#clients').append(this.node);
+    $('#filter').add(new Option(this.id + ' · ' + name, this.id));
+    clients.push(this);
+    this.connect();
+  }
+
+  note(text, error = false) {
+    const el = this.get('.message');
+    el.textContent = text;
+    el.classList.toggle('error',error);
+  }
+
+  connect() {
+    const ws = this.ws = new WebSocket('ws://127.0.0.1:8080/ws');
+    this.note('正在建立连接…');
+    ws.onopen = () => {
+      const fields = {name:this.name};
+      if (this.token) fields.token = this.token;
+      this.request('hello', fields).catch(error => {
+        if (error.rejected) {
+          this.token = null;
+          this.room = null;
+          this.failure = '身份恢复失败，请重新连接获取新身份';
+        }
+        ws.close();
+      });
+    };
+    ws.onmessage = event => this.receive(JSON.parse(event.data));
+    ws.onclose = () => {
+      this.ready = false;
+      this.ws = null;
+      if (this.pending) this.pending.reject(new Error('连接已断开'));
+      this.pending = null;
+      this.note(this.failure || (this.token ? '已断开，保留最后收到的状态' : '无法连接，请检查本地 room_service'), true);
+      this.failure = '';
+      render();
+    };
+    render();
+  }
+
+  // Serialize commands per client. A public push has no rid, so only
+  // expect a command snapshot after the matching ok has arrived.
+  request(t, fields = {}) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.pending)
+      return Promise.reject(new Error('连接未就绪'));
+    const frame = {t, rid:++this.rid, ...fields};
+    return new Promise((resolve,reject) => {
+      this.ws.send(JSON.stringify(frame));
+      this.pending = {t, rid:frame.rid, resolve, reject};
+      record(this.id,'↑',frame);
+      render();
+    });
+  }
+
+  receive(frame) {
+    record(this.id,'↓',frame);
+    const p = this.pending;
+    if (frame.t === 'room.state') {
+      this.room = frame;
+      this.states++;
+      this.note('收到 room.state · 累计 ' + this.states + ' 次');
+      if (p && p.acked) {
+        if (p.t === 'room.create') code.value = frame.code;
+        this.pending = null;
+        p.resolve(frame);
+      }
+    } else if (p && frame.rid === p.rid) {
+      if (frame.t === 'error') {
+        const error = new Error(frame.code + ' · ' + frame.msg);
+        error.rejected = true;
+        this.pending = null;
+        this.note(error.message,true);
+        p.reject(error);
+      } else if (frame.t === 'welcome') {
+        this.ready = true;
+        this.token = frame.token;
+        this.player = frame.playerId;
+        this.room = null;
+        this.note(frame.resumed ? '身份已恢复' : '已连接，可以建房或加入');
+        this.pending = null;
+        p.resolve(frame);
+      } else if (frame.t === 'ok') {
+        if (p.t === 'room.leave') {
+          this.room = null;
+          this.note('已退出房间');
+          this.pending = null;
+          p.resolve(frame);
+        } else p.acked = true;
+      }
+    }
+    render();
+  }
+
+  draw() {
+    const room = this.room;
+    const status = this.get('.status');
+    status.textContent = this.ready ? '在线' : this.ws ? '连接中' : '离线';
+    status.classList.toggle('live',!!this.ready);
+    const toggle = this.get('.toggle');
+    toggle.textContent = this.ws ? '断开' : this.token ? '重连' : '连接';
+    toggle.disabled = running || (!!this.ws && !this.ready);
+    const source = this.get('.source');
+    source.hidden = !room;
+    source.disabled = running;
+    source.textContent = room ? room.code : '';
+    const me = room && room.seats.find(s => s && s.playerId === this.player);
+    this.get('.role').textContent = !room ? '未在房间' : me ? '玩家 · ' + me.seat + ' 号席' : '观众';
+    this.get('.count').textContent = room ? '观众 ' + room.spectatorCount : '';
+    const seats = this.get('.seats');
+    seats.replaceChildren();
+    if (room) {
+      room.seats.forEach((s,i) => {
+        const row = document.createElement('div');
+        row.className = 'seat';
+        row.innerHTML = '<span></span><b></b><span></span>';
+        row.firstChild.textContent = i + ' 号席';
+        row.children[1].textContent = s ? s.name + (s === me ? '（我）' : '') : '空席';
+        if (s) {
+          row.lastChild.className = s.connected ? 'online' : 'offline';
+          row.lastChild.textContent = s.connected ? '在线' : '离线';
+        }
+        seats.append(row);
+      });
+    } else {
+      seats.innerHTML = '<div class="empty">等待入房</div>';
+    }
+    const actions = this.get('.actions');
+    actions.replaceChildren();
+    const action = (text, t, fields = {}, primary = false) => {
+      const button = document.createElement('button');
+      button.textContent = text;
+      button.disabled = !this.ready || !!this.pending || running;
+      if (primary) button.className = 'primary';
+      button.onclick = () => {
+        if (t === 'room.join' || t === 'room.spectate') {
+          fields.code = code.value.trim().toUpperCase();
+          if (!/^[A-Z0-9]{4}$/.test(fields.code)) {
+            code.focus();
+            return this.note('请先建房或填写 4 位房码',true);
+          }
+        }
+        this.request(t,fields).catch(e => this.note(e.message,true));
+      };
+      actions.append(button);
+    };
+    if (room) {
+      action('刷新状态','state.resync');
+      action('退出房间','room.leave');
+    } else {
+      action('建房','room.create',{mode:'coop'},this.id === 'A');
+      action('加入','room.join',{},this.id === 'B');
+      action('观战','room.spectate',{},this.id === 'C');
+    }
+  }
+}
+
+$('#demo').onclick = async () => {
+  const [a,b,c] = clients;
+  running = true;
+  render();
+  try {
+    const room = await a.request('room.create',{mode:'coop'});
+    await b.request('room.join',{code:room.code});
+    await c.request('room.spectate',{code:room.code});
+    $('#hint').textContent = '试试断开 B，观察 A 和 C 的席位变化，再让 B 重连。';
+  } catch (e) {
+    $('#hint').textContent = '组房中断 · ' + e.message;
+  } finally {
+    running = false;
+    render();
+  }
+};
+$('#add').onclick = () => {
+  new Client(['Dora','Evan','Finn'][clients.length - 3]);
+  $('#add').disabled = clients.length >= 6;
+};
+for (const name of ['Alice','Bob','Carol']) new Client(name);
+</script>
+</body>
+</html>

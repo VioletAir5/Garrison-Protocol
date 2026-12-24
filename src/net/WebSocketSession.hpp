@@ -43,12 +43,16 @@ public:
 
     void send(std::string&& message);
 
+    // On the connection's IO thread. Rejection closes only this
+    // connection so it can resume with a fresh snapshot.
+    [[nodiscard]] bool tryEnqueue(const std::string& frame) noexcept;
+
 private:
     net::awaitable<void> readLoop(const MessageHandler& handler);
 
     net::awaitable<void> writeLoop();
 
-    void stop();
+    void stop() noexcept;
 
 private:
     websocket::stream<beast::tcp_stream> m_ws;

@@ -27,7 +27,7 @@ struct SessionContext
     std::weak_ptr<session::PlayerSession> player;
     session::PlayerSession::Epoch epoch = 0;
 
-    void disconnect();
+    [[nodiscard]] bool disconnect();
 };
 
 class MessageContext;

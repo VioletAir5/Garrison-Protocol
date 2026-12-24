@@ -51,6 +51,20 @@ WebSocketSession::run(Request request, MessageHandler handler)
     stop();
 }
 
+bool WebSocketSession::tryEnqueue(const std::string& frame) noexcept
+{
+    try
+    {
+        send(std::string(frame));
+        return true;
+    }
+    catch (...)
+    {
+        stop();
+        return false;
+    }
+}
+
 void WebSocketSession::send(std::string&& message)
 {
     const auto bytes = message.size();
@@ -125,7 +139,7 @@ WebSocketSession::readLoop(const MessageHandler& handler)
 
         co_await m_ws.async_read(m_readBuffer, token);
 
-        if (ec)
+        if (ec || m_close.load(std::memory_order_acquire))
         {
             co_return;
         }
@@ -197,7 +211,7 @@ net::awaitable<void> WebSocketSession::writeLoop()
     }
 }
 
-void WebSocketSession::stop()
+void WebSocketSession::stop() noexcept
 {
     if (m_close.exchange(true))
     {

@@ -1,4 +1,5 @@
 #include "app/Routes.hpp"
+#include "app/RoomBroadcaster.hpp"
 #include "net/WebSocketSession.hpp"
 #include "room/RoomManager.hpp"
 #include "session/SessionManager.hpp"
@@ -44,7 +45,8 @@ namespace websocket = beast::websocket;
 using tcp = net::ip::tcp;
 
 net::awaitable<void> serve(
-    tcp::socket socket, const app::MessageRouter& router
+    tcp::socket socket, const app::MessageRouter& router,
+    const app::RoomRoutes& roomRoutes
 )
 {
     beast::tcp_stream stream(std::move(socket));
@@ -88,7 +90,7 @@ net::awaitable<void> serve(
         {
             spdlog::warn("WebSocket: {}", error.what());
         }
-        context.disconnect();
+        roomRoutes.disconnect(context);
         co_return;
     }
 
@@ -128,7 +130,8 @@ net::awaitable<void> serve(
 }
 
 net::awaitable<void> listen(
-    tcp::acceptor& acceptor, const app::MessageRouter& router
+    tcp::acceptor& acceptor, const app::MessageRouter& router,
+    const app::RoomRoutes& roomRoutes
 )
 {
     for (;;)
@@ -145,14 +148,14 @@ net::awaitable<void> listen(
 
         net::co_spawn(
             acceptor.get_executor(),
-            serve(std::move(socket), router),
+            serve(std::move(socket), router, roomRoutes),
             net::detached
         );
     }
 }
 
 net::awaitable<void> cleanupSessions(
-    session::SessionManager& sessions, room::RoomManager& rooms
+    const app::RoomRoutes& roomRoutes
 )
 {
     net::steady_timer timer(co_await net::this_coro::executor);
@@ -160,10 +163,7 @@ net::awaitable<void> cleanupSessions(
     {
         timer.expires_after(std::chrono::seconds(5));
         co_await timer.async_wait(net::use_awaitable);
-        sessions.cleanupExpired(
-            session::PlayerSession::Clock::now(),
-            [&rooms](const std::string& id) { (void)rooms.leaveRoom(id); }
-        );
+        roomRoutes.cleanupExpired(session::PlayerSession::Clock::now());
     }
 }
 
@@ -187,10 +187,12 @@ int main()
             spdlog::error("GARRISON_ROOM_CAPACITY must be 2 or 4");
             return 1;
         }
+        const app::RoomBroadcaster broadcaster(
+            sessions, &WebSocketSession::tryEnqueue
+        );
+        const app::RoomRoutes roomRoutes(sessions, rooms, broadcaster);
         const auto router = app::makeRouter(
-            app::makeRoomHandlers(
-                sessions, rooms, capacity == "4" ? 4 : 2
-            ),
+            roomRoutes.handlers(capacity == "4" ? 4 : 2),
             log && std::string_view(log) == "1"
         );
         net::io_context io;
@@ -202,7 +204,7 @@ int main()
         startup->info("WebSocket: ws://127.0.0.1:8080/ws");
         net::co_spawn(
             io,
-            listen(acceptor, router),
+            listen(acceptor, router, roomRoutes),
             [](std::exception_ptr error)
             {
                 if (error)
@@ -211,7 +213,7 @@ int main()
                 }
             }
         );
-        net::co_spawn(io, cleanupSessions(sessions, rooms), net::detached);
+        net::co_spawn(io, cleanupSessions(roomRoutes), net::detached);
         io.run();
     }
     catch (const std::exception& error)

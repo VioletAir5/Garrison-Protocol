@@ -18,8 +18,9 @@ class SessionManager;
 
 namespace app
 {
-[[nodiscard]] Handler
-makeHelloHandler(session::SessionManager& sessions);
+[[nodiscard]] Handler makeHelloHandler(
+    session::SessionManager& sessions, const room::RoomManager& rooms
+);
 
 // Bind individual operations as their business modules become
 // available.

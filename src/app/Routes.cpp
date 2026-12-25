@@ -50,22 +50,18 @@ void requireAuth(MessageContext& ctx)
     ctx.next();
 }
 
-bool hasExtensions(const SessionContext& session)
-{
-    return session.commands == protocol::CommandPolicy::Required &&
-           session.view;
-}
-
 void requireCounter(MessageContext& ctx)
 {
-    if (!hasExtensions(ctx.session()) || !ctx.session().counter)
+    const auto caps = ctx.session().capabilities();
+    if (!caps.commands || !caps.view || !caps.counter)
         return ctx.abortWithError("BAD_MSG", "counter.v1 required");
     ctx.next();
 }
 
 void requireChat(MessageContext& ctx)
 {
-    if (!hasExtensions(ctx.session()) || !ctx.session().chat)
+    const auto caps = ctx.session().capabilities();
+    if (!caps.commands || !caps.view || !caps.chat)
         return ctx.abortWithError("BAD_MSG", "chat.v1 required");
     ctx.next();
 }

@@ -37,11 +37,6 @@ Receipt failure(RoomResult result)
     }
 }
 
-std::string instanceId(const room::Room& room)
-{
-    return "r" + std::to_string(room.id());
-}
-
 // MessageRouter adds the current rid after this step, even on replay.
 void respond(MessageContext& ctx, const Receipt& receipt)
 {
@@ -54,7 +49,8 @@ void respond(MessageContext& ctx, const Receipt& receipt)
             {"code", receipt.code},
             {"msg", receipt.message}};
     }
-    if (ctx.session().commands == protocol::CommandPolicy::Required)
+    if (ctx.session().commandPolicy() ==
+        protocol::CommandPolicy::Required)
     {
         const auto& fields = ctx.message().fields;
         if (fields.contains("gp"))
@@ -76,7 +72,8 @@ Handler roomWrite(std::function<Receipt(MessageContext&)> write)
     return [write = std::move(write)](MessageContext& ctx)
     {
         const auto& msg = ctx.message();
-        if (ctx.session().commands == protocol::CommandPolicy::Legacy)
+        if (ctx.session().commandPolicy() ==
+            protocol::CommandPolicy::Legacy)
         {
             if (msg.fields.contains("gp"))
                 return ctx.abortWithError(
@@ -149,8 +146,9 @@ RouteHandlers RoomRoutes::handlers(std::size_t capacity) const
 {
     RouteHandlers handlers;
     handlers.hello =
-        [*this,
-         hello = makeHelloHandler(m_sessions)](MessageContext& ctx)
+        [*this, hello = makeHelloHandler(m_sessions, m_rooms)](
+            MessageContext& ctx
+        )
     {
         const auto& fields = ctx.message().fields;
         bool wasOffline = false;
@@ -167,7 +165,7 @@ RouteHandlers RoomRoutes::handlers(std::size_t capacity) const
         const auto& id = ctx.session().playerId;
         if (const auto* room = m_rooms.findByPlayer(id))
         {
-            ctx.push(roomState(*room, m_sessions));
+            pushRoomSnapshot(ctx, *room, m_sessions);
             if (wasOffline)
                 presenceChanged(id);
         }
@@ -179,7 +177,7 @@ RouteHandlers RoomRoutes::handlers(std::size_t capacity) const
         const auto* room = m_rooms.findByPlayer(id);
         if (!room)
             return failure(RoomResult::NotInRoom);
-        ctx.push(roomState(*room, m_sessions));
+        pushRoomSnapshot(ctx, *room, m_sessions);
         if (notify)
             (void)m_broadcaster.publish(*room, id);
         return {.roomId = instanceId(*room)};
@@ -235,6 +233,8 @@ RouteHandlers RoomRoutes::handlers(std::size_t capacity) const
             const auto result = m_rooms.leaveRoom(id);
             if (result != RoomResult::Ok)
                 return failure(result);
+            if (auto player = ctx.session().player.lock())
+                player->endViewStream(ctx.session().epoch);
             if (const auto* remaining = m_rooms.findRoom(roomId))
                 (void)m_broadcaster.publish(*remaining);
             return {};

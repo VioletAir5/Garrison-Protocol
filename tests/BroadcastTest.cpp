@@ -100,15 +100,22 @@ struct Fixture
         auto targets = broadcaster.recipients(lobby, "Alice");
         check(
             targets.size() == 2 &&
-                std::count(targets.begin(), targets.end(), bob) ==
-                    1 &&
-                std::count(targets.begin(), targets.end(), viewer) ==
-                    1,
+                std::ranges::count(
+                    targets,
+                    bob,
+                    &app::RoomBroadcaster::DeliveryTarget::connection
+                ) == 1 &&
+                std::ranges::count(
+                    targets,
+                    viewer,
+                    &app::RoomBroadcaster::DeliveryTarget::connection
+                ) == 1,
             "only Bob and Viewer should receive Alice's update"
         );
+        const auto elsewhere = broadcaster.recipients(other);
         check(
-            broadcaster.recipients(other) ==
-                std::vector<Connection>{outsider},
+            elsewhere.size() == 1 &&
+                elsewhere.front().connection == outsider,
             "no exclusion should reach every online member"
         );
         check(attempts.empty(), "selection must not send");
@@ -133,7 +140,9 @@ struct Fixture
         );
         auto targets = broadcaster.recipients(lobby, "Alice");
         check(
-            targets == std::vector<Connection>{replacement},
+            targets.size() == 1 &&
+                targets.front().connection == replacement &&
+                targets.front().epoch == player->epoch(),
             "use Bob's new connection, ignore offline or missing "
             "sessions"
         );
@@ -177,6 +186,31 @@ struct Fixture
                     .at(1)
                     .is_null(),
             "leave must publish the new state"
+        );
+    }
+
+    void rejectedView()
+    {
+        auto player = sessions.findById("Bob");
+        const auto epoch = player->bind(bob, {.view = true});
+        auto* stream = player->beginViewStream("r1", epoch);
+        check(stream != nullptr, "missing stream");
+        stream->commit(1);
+        check(
+            sessions.findById("Viewer")
+                ->disconnect(1, session::PlayerSession::Clock::now()),
+            "offline"
+        );
+        firstFailure = Failure::ReturnFalse;
+        auto result = broadcaster.publish(lobby, "Alice");
+        check(
+            result.failed == 1 && !player->viewStream("r1", epoch),
+            "failed stream survived"
+        );
+        (void)broadcaster.publish(lobby, "Alice");
+        check(
+            attempts.size() == 1,
+            "failed stream downgraded to legacy"
         );
     }
 
@@ -226,7 +260,8 @@ int main(int argc, char** argv)
         {"2", "reconnect", &Fixture::reconnect},
         {"3", "publish", &Fixture::publish},
         {"4", "queueFailure", &Fixture::queueFailure},
-        {"5", "queueRejected", &Fixture::queueRejected}};
+        {"5", "queueRejected", &Fixture::queueRejected},
+        {"6", "rejectedView", &Fixture::rejectedView}};
     bool matched = false;
     for (const auto& step : steps)
     {
@@ -248,6 +283,6 @@ int main(int argc, char** argv)
         }
     }
     if (!matched)
-        std::cerr << "Usage: broadcast_test [1-5]\n";
+        std::cerr << "Usage: broadcast_test [1-6]\n";
     return matched ? 0 : 2;
 }

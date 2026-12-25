@@ -6,7 +6,9 @@
 #include <stdexcept>
 #include <string>
 
+#include "app/RoomState.hpp"
 #include "app/Routes.hpp"
+#include "room/RoomManager.hpp"
 #include "session/SessionManager.hpp"
 
 namespace app
@@ -44,9 +46,11 @@ std::string randomHex(std::size_t bytes)
 }
 } // namespace
 
-Handler makeHelloHandler(session::SessionManager& sessions)
+Handler makeHelloHandler(
+    session::SessionManager& sessions, const room::RoomManager& rooms
+)
 {
-    return [&sessions](MessageContext& ctx)
+    return [&sessions, &rooms](MessageContext& ctx)
     {
         using namespace std::chrono;
         const auto& fields = ctx.message().fields;
@@ -56,14 +60,31 @@ Handler makeHelloHandler(session::SessionManager& sessions)
                 "already authenticated"
             );
 
-        // We cannot verify room ownership or arbitrate claims yet.
-        if (fields.contains("claimAt") ||
-            (fields.contains("gp") &&
-             fields.at("gp").contains("roomId")))
+        if (fields.contains("claimAt"))
             return ctx.abortWithError(
                 "BAD_MSG",
                 "unsupported hello option"
             );
+
+        session::Capabilities binding;
+        auto caps = nlohmann::json::array();
+        if (fields.contains("gp") && fields.at("gp").contains("caps"))
+        {
+            const auto& requested = fields.at("gp").at("caps");
+            auto negotiate = [&](const char* key)
+            {
+                if (std::find(
+                        requested.begin(),
+                        requested.end(),
+                        key
+                    ) == requested.end())
+                    return false;
+                caps.push_back(key);
+                return true;
+            };
+            binding.commands = negotiate("cmd.v1");
+            binding.view = negotiate("view.v1");
+        }
 
         auto connection = ctx.session().connection.lock();
         if (!connection)
@@ -76,11 +97,31 @@ Handler makeHelloHandler(session::SessionManager& sessions)
         session::SessionManager::Player player;
         if (resumed)
         {
+            const auto& token = fields.at("token")
+                                    .get_ref<const std::string&>();
+            // Verify a supplied instance before replacing a live
+            // binding.
+            if (fields.contains("gp") &&
+                fields.at("gp").contains("roomId"))
+            {
+                const auto prior = sessions.findByToken(token);
+                const auto* room = prior ? rooms.findByPlayer(
+                                               prior->playerId()
+                                           )
+                                         : nullptr;
+                if (!binding.view || !room ||
+                    fields.at("gp").at("roomId") != instanceId(*room))
+                    return ctx.abortWithError(
+                        "BAD_MSG",
+                        "resume rejected"
+                    );
+            }
             player = sessions.resume(
-                fields.at("token").get_ref<const std::string&>(),
+                token,
                 connection,
                 session::PlayerSession::Clock::now(),
-                fields.value("noReplace", false)
+                fields.value("noReplace", false),
+                binding
             );
             if (!player)
                 return ctx.abortWithError(
@@ -100,25 +141,10 @@ Handler makeHelloHandler(session::SessionManager& sessions)
                     "INTERNAL",
                     "identity unavailable"
                 );
-            (void)player->bind(connection);
+            (void)player->bind(connection, binding);
         }
 
-        auto caps = nlohmann::json::array();
-        if (fields.contains("gp") && fields.at("gp").contains("caps"))
-        {
-            const auto& requested = fields.at("gp").at("caps");
-            if (std::find(
-                    requested.begin(),
-                    requested.end(),
-                    "cmd.v1"
-                ) != requested.end())
-                caps.push_back("cmd.v1");
-        }
-        ctx.bindPlayer(
-            player,
-            caps.empty() ? protocol::CommandPolicy::Legacy
-                         : protocol::CommandPolicy::Required
-        );
+        ctx.bindPlayer(player);
         const auto now = system_clock::now().time_since_epoch();
         ctx.reply(
             {{"t", "welcome"},

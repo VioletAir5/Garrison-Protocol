@@ -5,6 +5,20 @@
 
 namespace app
 {
+session::Capabilities SessionContext::capabilities() const
+{
+    const auto current = player.lock();
+    if (!current || !current->isCurrent(epoch))
+        return {};
+    return current->capabilities();
+}
+
+protocol::CommandPolicy SessionContext::commandPolicy() const
+{
+    return capabilities().commands ? protocol::CommandPolicy::Required
+                                   : protocol::CommandPolicy::Legacy;
+}
+
 bool SessionContext::disconnect()
 {
     if (auto current = player.lock())
@@ -16,8 +30,7 @@ bool SessionContext::disconnect()
 }
 
 void MessageContext::bindPlayer(
-    const std::shared_ptr<session::PlayerSession>& player,
-    protocol::CommandPolicy commands
+    const std::shared_ptr<session::PlayerSession>& player
 )
 {
     if (m_message.type != "hello" || !m_session.playerId.empty() ||
@@ -28,7 +41,6 @@ void MessageContext::bindPlayer(
     m_session.playerId = player->playerId();
     m_session.player = player;
     m_session.epoch = player->epoch();
-    m_session.commands = commands;
 }
 
 MessageContext::MessageContext(

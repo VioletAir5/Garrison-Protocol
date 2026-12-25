@@ -36,7 +36,7 @@ cmake --build build
 - 原连接仍在线时，`noReplace:true` 会拒绝接管。省略该字段时，新连接可接管，旧连接仍能 ping，受保护命令返回 `session replaced`。每条连接只允许一次成功握手。
 - 调试时依次看 `src/app/Hello.cpp`、`PlayerSession::bind()`、`MessageContext::bindPlayer()` 和 `requireAuth()`。连接保存当时的 `epoch`，每次绑定时玩家的代次加一。旧连接的关闭回调无法撤销新绑定。
 - 服务端检测到断线后开始计时，满 60 秒拒绝恢复，每 5 秒清理一次过期索引。凭证无效、过期或受在线保护时均返回 `resume rejected`。进程重启后原身份失效。
-- 恢复成功且仍在房间时，先收到 `welcome`，再收到原房间的 `room.state`。服务端只确认请求过的 `cmd.v1`，其他能力暂不协商。握手暂不支持 `gp.roomId` 或 `claimAt`，携带这些字段会收到 `unsupported hello option`。
+- 恢复成功且仍在房间时，先收到 `welcome`，再收到原房间的 `room.state`。服务端按请求独立确认 `cmd.v1` 和 `view.v1`。恢复时若同时携带 `gp.roomId` 和 token，须协商 `view.v1`，且房间实例必须匹配。暂不支持 `claimAt`。
 
 ### 两个客户端联调
 
@@ -68,6 +68,10 @@ cmake --build build
 - 玩家断开连接时保留席位并推送 `connected=false`。恢复后推送 `connected=true`。在线接管和观众保留期内的断线重连都不会改变公开状态。离线满 60 秒不能恢复，随后一次 5 秒周期的清理会释放席位。进程重启后房间和身份均丢失。
 - 未协商 `cmd.v1` 时，省略 `rid` 就省略 `ok`，状态帧和错误照常发送。此时带 `gp.commandId` 的房间写入会被拒绝。
 - 房间错误包括 `ALREADY_IN_ROOM`、`ROOM_FULL`、`ROOM_NOT_FOUND`、`NOT_IN_ROOM` 和 `ROOM_LIMIT`。同一身份只能属于一个房间。
+
+### 视图同步
+
+请求 `hello.gp.caps=["view.v1"]` 并收到确认后，建房、加入、观战、重连或 `state.resync` 均为本人新建流。当前快照只有一条 `room.state`，附带 `gp.roomId`、`gp.stream`、`gp.seq=1` 和 `gp.snapshotEnd=true`。普通更新沿用流并连续编号。回执、错误和重复命令不占号。未协商时继续返回原格式。详见[视图演化记录](docs/view-evolution.md)。
 
 ### 房间命令重试
 
@@ -144,4 +148,4 @@ python3 -m http.server 18765 --bind 127.0.0.1 --directory examples
 
 已验证 HTTP 路由、WebSocket 握手、文本与分片、双连接有序心跳回复、长连接配额回收、正常关闭与意外断开、断开后重新建立连接。单条最多 16 KiB，超限关闭码为 1009，二进制关闭码为 1003。
 
-当前只有一个线程执行 `io.run()`。独立的 [Room 模块](docs/room-practice.md) 已通过建房、加入、观战、补位、跨房间互斥和空房回收测试。WebSocket 已接入建房、加入、观战、退出、房间状态查询和重连恢复。已验证[房间状态广播](docs/broadcast-practice.md)、跨房间隔离、同名玩家隔离、断线恢复、在线接管保护和旧连接迟到关闭。已验证房间命令去重、冲突拒绝和重连后重试。聊天、游戏回合、视图序号和多线程执行尚未实现。
+当前只有一个线程执行 `io.run()`。独立的 [Room 模块](docs/room-practice.md) 已通过建房、加入、观战、补位、跨房间互斥和空房回收测试。WebSocket 已接入建房、加入、观战、退出、房间状态查询和重连恢复。已验证[房间状态广播](docs/broadcast-practice.md)、跨房间隔离、同名玩家隔离、断线恢复、在线接管保护和旧连接迟到关闭。已验证房间命令去重、冲突拒绝和重连后重试。已验证同房混合协议、个人视图序号和快照交接。聊天、游戏回合和多线程执行尚未实现。

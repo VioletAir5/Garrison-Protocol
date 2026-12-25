@@ -17,16 +17,12 @@ namespace app
 struct SessionContext
 {
     std::string playerId;
-    protocol::CommandPolicy
-        commands = protocol::CommandPolicy::Legacy;
-    bool view = false;
-    bool counter = false;
-    bool chat = false;
-
     std::weak_ptr<WebSocketSession> connection;
     std::weak_ptr<session::PlayerSession> player;
     session::PlayerSession::Epoch epoch = 0;
 
+    [[nodiscard]] session::Capabilities capabilities() const;
+    [[nodiscard]] protocol::CommandPolicy commandPolicy() const;
     [[nodiscard]] bool disconnect();
 };
 
@@ -52,10 +48,8 @@ public:
     }
 
     // Only hello may commit a server-confirmed binding.
-    void bindPlayer(
-        const std::shared_ptr<session::PlayerSession>& player,
-        protocol::CommandPolicy commands
-    );
+    void
+    bindPlayer(const std::shared_ptr<session::PlayerSession>& player);
     void next();
     void abort()
     {

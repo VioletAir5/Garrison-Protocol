@@ -266,8 +266,128 @@ class WebSocketTests(unittest.TestCase):
             replacement.send(ping(103))
             self.check_pong(replacement, 103)
 
+    def view(self, ws, seq, stream=None, room_id=None):
+        state = json.loads(ws.recv(timeout=5))
+        self.assertEqual(state["t"], "room.state")
+        self.assertEqual(set(state), {"t", "code", "mode", "seats", "spectatorCount", "gp"})
+        gp = state["gp"]
+        self.assertTrue(gp["roomId"] and gp["stream"])
+        expected = {"roomId": room_id or gp["roomId"], "stream": stream or gp["stream"],
+                    "seq": seq}
+        if seq == 1:
+            expected["snapshotEnd"] = True
+        self.assertEqual(gp, expected)
+        for seat in state["seats"]:
+            if seat:
+                self.assertEqual(set(seat), {"playerId", "name", "seat", "connected"})
+        return state
+
+    def test_independent_view_streams_and_legacy(self):
+        with session() as a, session() as b, session() as c:
+            caps = ["cmd.v1", "view.v1"]
+            auth = self.request(a, name="host", gp={"caps": caps + ["view.v1", "counter.v1"]})
+            self.assertEqual(auth["gp"]["caps"], caps)
+            create = dict(mode="coop", gp={"commandId": "create"})
+            ack = self.request(a, "room.create", rid=1, **create)
+            rid = ack["gp"]["roomId"]
+            initial = self.view(a, 1, room_id=rid)
+            sa = initial["gp"]["stream"]
+            code = initial["code"]
+            self.assertEqual(self.request(a, "room.create", rid=2, **create), {**ack, "rid": 2})
+
+            # view.v1 alone does not require command IDs.
+            self.assertEqual(self.request(b, name="bob", gp={"caps": ["view.v1"]})["gp"]["caps"],
+                             ["view.v1"])
+            self.assertEqual(self.request(b, "room.join", code=code, rid=3), {"t": "ok", "rid": 3})
+            sb = self.view(b, 1, room_id=rid)["gp"]["stream"]
+            self.assertNotEqual(sa, sb)
+            self.view(a, 2, sa, rid)
+
+            self.request(c, name="legacy")
+            old = self.room_ok(c, "room.spectate", code=code)
+            for ws, seq, stream in [(a, 3, sa), (b, 2, sb)]:
+                pushed = self.view(ws, seq, stream, rid)
+                del pushed["gp"]
+                self.assertEqual(pushed, old)
+            self.assertEqual(self.request(a, "state.resync", rid=4)["t"], "ok")
+            fresh = self.view(a, 1, room_id=rid)["gp"]["stream"]
+            self.assertNotEqual(fresh, sa)
+            self.request(c, "room.leave", rid=5)
+            self.view(a, 2, fresh, rid)
+            self.view(b, 3, sb, rid)
+            # Replaying the create after a resync must preserve the new stream.
+            self.assertEqual(self.request(a, "room.create", rid=6, **create), {**ack, "rid": 6})
+            self.request(b, "room.leave", rid=7)
+            self.view(a, 3, fresh, rid)
+            self.request(b, "room.spectate", code=code, rid=8)
+            self.assertNotEqual(self.view(b, 1, room_id=rid)["gp"]["stream"], sb)
+            self.view(a, 4, fresh, rid)
+
+    def test_view_resume_and_late_close(self):
+        with session() as old, session() as watch, session() as new, session() as last:
+            caps = {"caps": ["view.v1"]}
+            auth = self.request(old, name="p", gp=caps)
+            self.request(old, "room.create", mode="coop", rid=1)
+            initial = self.view(old, 1)
+            code, gp = initial["code"], initial["gp"]
+            self.request(watch, name="w", gp=caps)
+            self.request(watch, "room.spectate", code=code, rid=2)
+            watcher = self.view(watch, 1)["gp"]["stream"]
+            self.view(old, 2, gp["stream"])
+            resume = dict(name="p", token=auth["token"])
+            denied = self.request(new, gp={**caps, "roomId": "r999999"}, **resume)
+            self.assertEqual(denied["t"], "error")
+            self.assertEqual(self.request(old, "state.resync", rid=3)["t"], "ok")
+            refreshed = self.view(old, 1)["gp"]["stream"]
+            target = {**caps, "roomId": gp["roomId"]}
+            self.assertTrue(self.request(new, gp=target, **resume)["resumed"])
+            active = self.view(new, 1, room_id=gp["roomId"])["gp"]["stream"]
+            self.assertNotIn(active, [gp["stream"], refreshed])
+            old.close()
+            self.request(watch, "room.leave", rid=4)
+            self.view(new, 2, active)
+            self.request(watch, "room.spectate", code=code, rid=5)
+            current = self.view(watch, 1)["gp"]["stream"]
+            self.assertNotEqual(current, watcher)
+            self.view(new, 3, active)
+            new.close()
+            self.assertFalse(self.view(watch, 2, current)["seats"][0]["connected"])
+            self.assertTrue(self.request(last, gp=target, **resume)["resumed"])
+            self.assertNotEqual(self.view(last, 1)["gp"]["stream"], active)
+            self.assertTrue(self.view(watch, 3, current)["seats"][0]["connected"])
+
+    def test_snapshot_and_join_race(self):
+        # Whichever socket the IO thread serves first, the join must
+        # appear exactly once on this side of the snapshot boundary.
+        with session() as a, session() as b:
+            self.request(a, name="a", gp={"caps": ["view.v1"]})
+            self.request(a, "room.create", mode="coop", rid=1)
+            initial = self.view(a, 1)
+            stream = initial["gp"]["stream"]
+            self.request(b, name="b")
+            for _ in range(6):
+                b.send(json.dumps(dict(t="room.spectate", code=initial["code"], rid=2)))
+                a.send(json.dumps(dict(t="state.resync", rid=3)))
+                self.assertEqual(json.loads(b.recv(timeout=5)), {"t": "ok", "rid": 2})
+                self.room_state(b)
+                first = json.loads(a.recv(timeout=5))
+                before = first["t"] == "room.state"
+                if before:
+                    self.assertEqual(first["gp"]["stream"], stream)
+                    self.assertEqual(first["spectatorCount"], 1)
+                    first = json.loads(a.recv(timeout=5))
+                self.assertEqual(first["rid"], 3)
+                snap = self.view(a, 1)
+                self.assertNotEqual(snap["gp"]["stream"], stream)
+                stream = snap["gp"]["stream"]
+                self.assertEqual(snap["spectatorCount"], int(before))
+                if not before:
+                    self.assertEqual(self.view(a, 2, stream)["spectatorCount"], 1)
+                self.request(b, "room.leave", rid=4)
+                self.assertEqual(self.view(a, 2 if before else 3, stream)["spectatorCount"], 0)
+
     def test_command_replay_and_takeover(self):
-        caps = {"caps": ["cmd.v1", "cmd.v1", "chat.v1", "view.v1"]}
+        caps = {"caps": ["cmd.v1", "cmd.v1", "chat.v1"]}
         with session() as a, session() as b, session() as replacement:
             identity = self.request(a, name="host", gp=caps)
             self.assertEqual(identity["gp"]["caps"], ["cmd.v1"])

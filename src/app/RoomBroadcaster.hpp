@@ -36,8 +36,15 @@ public:
     {
     }
 
+    struct DeliveryTarget
+    {
+        session::SessionManager::Player player;
+        Connection connection;
+        session::PlayerSession::Epoch epoch;
+    };
+
     // Exclude a player only if its own route already sends the state.
-    [[nodiscard]] std::vector<Connection> recipients(
+    [[nodiscard]] std::vector<DeliveryTarget> recipients(
         const room::Room& room, const room::PlayerId& exclude = {}
     ) const;
 

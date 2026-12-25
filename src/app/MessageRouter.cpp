@@ -111,7 +111,7 @@ std::vector<std::string> MessageRouter::route(
 {
     auto result = protocol::MessageDecoder::decode(
         text,
-        session.commands
+        session.commandPolicy()
     );
     if (auto* bad = std::get_if<protocol::DecodeError>(&result))
         return encode(error("invalid message"), bad->requestId);

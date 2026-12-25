@@ -22,7 +22,6 @@ using app::MessageRouter;
 using app::SessionContext;
 using Json = nlohmann::json;
 using app::MessageContext;
-using protocol::CommandPolicy;
 
 void check(bool ok, const char* reason)
 {
@@ -55,7 +54,8 @@ struct Peers
     session::SessionManager players;
     std::vector<session::PlayerSession::Connection> connections;
 
-    SessionContext bind(SessionContext peer)
+    SessionContext
+    bind(SessionContext peer, session::Capabilities caps = {})
     {
         auto connection = std::make_shared<WebSocketSession>(
             beast::tcp_stream(io)
@@ -66,7 +66,7 @@ struct Peers
             "test",
             "token-" + peer.playerId
         );
-        peer.epoch = player->bind(connection);
+        peer.epoch = player->bind(connection, caps);
         peer.player = player;
         peer.connection = connection;
         return peer;
@@ -253,7 +253,11 @@ void dispatchByType()
     Peers peers;
     auto legacy = peers.bind({"p1"});
     const auto full = peers.bind(
-        {"p2", CommandPolicy::Required, true, true, true}
+        {"p2"},
+        {.commands = true,
+         .view = true,
+         .counter = true,
+         .chat = true}
     );
     auto pong = request(router, guest, R"({"t":"ping","c":123})");
     check(
@@ -308,7 +312,8 @@ void dispatchByType()
     check(calls == 10, "exactly one handler per valid request");
 
     const auto partial = peers.bind(
-        {"p3", CommandPolicy::Required, true, false, true}
+        {"p3"},
+        {.commands = true, .view = true, .chat = true}
     );
     for (auto result :
          {request(router, guest, join),

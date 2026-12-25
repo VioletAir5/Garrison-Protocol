@@ -38,10 +38,15 @@ add_library(garrison_session STATIC
 target_compile_features(garrison_session PUBLIC cxx_std_20)
 target_include_directories(garrison_session PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
+add_library(garrison_game STATIC src/game/Garrison.cpp)
+target_compile_features(garrison_game PUBLIC cxx_std_20)
+target_include_directories(garrison_game PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
 add_library(garrison_room STATIC
     src/room/room.cpp
     src/room/RoomManager.cpp
 )
+target_link_libraries(garrison_room PUBLIC garrison_game)
 target_compile_features(garrison_room PUBLIC cxx_std_20)
 target_include_directories(garrison_room PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -70,6 +75,10 @@ target_link_libraries(demo PRIVATE Boost::headers Threads::Threads)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(garrison_game_test tests/GarrisonTest.cpp)
+    target_link_libraries(garrison_game_test PRIVATE garrison_game)
+    add_test(NAME garrison_game COMMAND garrison_game_test)
+
     # Handwritten rules. Run this exercise explicitly until implemented.
     add_executable(counter_game_test EXCLUDE_FROM_ALL
         src/game/CounterGame.cpp

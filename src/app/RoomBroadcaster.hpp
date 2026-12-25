@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/ViewBuilder.hpp"
 #include "room/room.hpp"
 #include "session/SessionManager.hpp"
 
@@ -52,7 +53,23 @@ public:
         const room::Room& room, const room::PlayerId& exclude = {}
     ) const;
 
+    // The game decides the change. The view builder decides
+    // visibility.
+    [[nodiscard]] BroadcastResult publishGame(
+        const room::Room& room,
+        const game::CounterState& state,
+        game::Change change,
+        const room::PlayerId& actor
+    ) const;
+
 private:
+    void deliver(
+        const DeliveryTarget& target,
+        const std::string& roomId,
+        ViewFrames frames,
+        BroadcastResult& result
+    ) const;
+
     const session::SessionManager& m_sessions;
     Enqueue m_enqueue;
 };

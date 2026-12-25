@@ -59,24 +59,60 @@ BroadcastResult RoomBroadcaster::publish(
             continue;
         }
 
-        auto* stream = player.viewStream(id, target.epoch);
-        if (!stream)
-            continue; // Never downgrade a missing stream to legacy.
-        auto frame = body;
+        deliver(target, id, {body}, result);
+    }
+    return result;
+}
+
+BroadcastResult RoomBroadcaster::publishGame(
+    const room::Room& room,
+    const game::CounterState& state,
+    game::Change change,
+    const room::PlayerId& actor
+) const
+{
+    BroadcastResult result;
+    if (change == game::Change::None || state.roomId != room.id())
+        return result;
+    const auto id = instanceId(room);
+    for (const auto& target : recipients(room))
+    {
+        auto frames = gameViews(
+            room,
+            *target.player,
+            state,
+            change,
+            actor
+        );
+        if (!frames.empty())
+            deliver(target, id, std::move(frames), result);
+    }
+    return result;
+}
+
+void RoomBroadcaster::deliver(
+    const DeliveryTarget& target,
+    const std::string& roomId,
+    ViewFrames frames,
+    BroadcastResult& result
+) const
+{
+    auto& player = *target.player;
+    for (auto& frame : frames)
+    {
+        auto* stream = player.viewStream(roomId, target.epoch);
+        if (!stream || player.connection() != target.connection)
+            return;
         const auto seq = stream->nextSeq();
         stampView(frame, *stream, false);
-        if (m_enqueue(target.connection, frame.dump()))
-        {
-            stream->commit(seq);
-            ++result.queued;
-        }
-        else
+        if (!m_enqueue(target.connection, frame.dump()))
         {
             player.endViewStream(target.epoch);
             ++result.failed;
+            return;
         }
+        stream->commit(seq);
+        ++result.queued;
     }
-
-    return result;
 }
 } // namespace app

@@ -4,6 +4,11 @@
 
 #include <nlohmann/json.hpp>
 
+namespace game
+{
+struct CounterState;
+}
+
 namespace room
 {
 class Room;
@@ -27,7 +32,8 @@ void stampView(
 void pushRoomSnapshot(
     MessageContext& ctx,
     const room::Room& room,
-    const session::SessionManager& sessions
+    const session::SessionManager& sessions,
+    const game::CounterState* game = nullptr
 );
 
 // Both resync and broadcast use this public view. No rid or secrets.

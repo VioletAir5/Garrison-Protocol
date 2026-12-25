@@ -193,7 +193,8 @@ Garrison campaign(std::uint32_t seed, std::size_t size)
                 {
                     if (!line.slots[slot])
                         dst = slot;
-                    else if(line.slots[slot]->tier==1 && line.slots[slot]->kind==line.offers[offer])
+                    else if (line.slots[slot]->tier == 1 &&
+                             line.slots[slot]->kind == line.offers[offer])
                     {
                         dst = slot;
                         break;
@@ -221,6 +222,7 @@ int main()
         cooperation();
         outcome();
         int wins = 0;
+        std::array<int, 4> bySize{};
         for (unsigned seed = 1; seed <= 64; ++seed)
             for (unsigned n = 1; n <= 4; ++n)
             {
@@ -232,13 +234,25 @@ int main()
                     "non-deterministic run"
                 );
                 if (a.phase() == Phase::Won)
+                {
                     ++wins;
+                    ++bySize[n - 1];
+                    const auto wave = a.currentWave();
+                    check(wave.hp == 30 + 9 * (static_cast<int>(n) - 1) &&
+                              wave.bossHp == 2 * wave.hp - 2,
+                          "final wave preview");
+                }
                 if (seed == 1)
                     std::cout << n << " seats, remaining " << a.hp()
                               << '\n';
             }
         std::cout << wins << " wins / 256 scripted campaigns\n";
-        check(wins > 0, "no winning strategy in samples");
+        for (std::size_t i = 0; i < bySize.size(); ++i)
+        {
+            std::cout << i + 1 << " seats: " << bySize[i]
+                      << " wins / 64 samples" << '\n';
+            check(bySize[i] > 0, "no winning strategy for seat count");
+        }
     }
     catch (const std::exception& e)
     {

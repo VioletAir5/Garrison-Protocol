@@ -152,6 +152,41 @@ class GameTests(unittest.TestCase):
         w.barrier()
         outsider.barrier()
 
+    def test_four_lines_and_one_relay(self):
+        peers = [Peer(self, "lane" + str(i)) for i in range(4)]
+        for i, p in enumerate(peers):
+            p.enter(peers[0] if i else None, size=4)
+            for other in peers[:i]:
+                other.push("room.state")
+                other.push("m.public")
+        for p in peers:
+            p.private("buy", **{"from": 2})
+            p.private("move", **{"from": 5, "to": 4})
+        # Each client writes before any waits for its ready response.
+        for p in peers:
+            p.send_order("ready", ready=True)
+        views = []
+        for p in peers:
+            frames = [p.recv() for _ in range(9)]
+            receipts = [f for f in frames if f["t"] == "ok"]
+            self.assertEqual([f["rid"] for f in receipts], [p.serial])
+            events = [f for f in frames if f["t"] != "ok"]
+            self.assertEqual([f["gp"]["seq"] for f in events],
+                             list(range(p.seq + 1, p.seq + 9)))
+            self.assertEqual([f["playerId"] for f in events[1::2]], [p.id] * 4)
+            self.assertEqual([f["readyCount"] for f in events[::2]], [1, 2, 3, 0])
+            self.assertEqual(events[-2]["round"], 2)
+            self.assertFalse(events[-1]["ready"])
+            views.append(events[-2]["history"])
+            p.barrier()
+        self.assertTrue(all(v == views[0] for v in views))
+        report, = views[0]
+        self.assertEqual(len(report["lanes"]), 4)
+        self.assertEqual(sum(l["kills"] for l in report["lanes"]), 0)
+        saved = sum(l["saved"] for l in report["lanes"])
+        self.assertGreater(saved, 0)
+        self.assertEqual(report["after"], 20 - (16 - saved))
+
     def test_ready_race_and_reconnect(self):
         a,b = Peer(self,"a"),Peer(self,"b")
         a.enter()

@@ -47,7 +47,7 @@ Json teamView(const game::Garrison& match)
              {"relayTicks", report.relayTicks}}
         );
     }
-    const auto& wave = game::Waves.at(match.round() - 1);
+    const auto wave = match.currentWave();
     int ready = 0;
     for (const auto& line : match.lines())
         if (line && line->ready)

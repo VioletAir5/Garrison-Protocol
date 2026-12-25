@@ -24,6 +24,20 @@ Garrison::Garrison(std::uint32_t seed, std::size_t capacity)
         m_rng.push_back(seed ^ ((i + 1) * 0x9e3779b9u));
 }
 
+Wave Garrison::currentWave() const
+{
+    auto wave = Waves.at(m_round - 1);
+    // Larger teams share more relay guns. Only scale the final wave,
+    // using the original seat count even if someone later leaves.
+    if (m_round == static_cast<int>(Waves.size()))
+    {
+        const int extra = static_cast<int>(m_lines.size()) - 1;
+        wave.hp += 9 * extra;
+        wave.bossHp += 18 * extra;
+    }
+    return wave;
+}
+
 void Garrison::deal(std::size_t seat)
 {
     // Independent streams: a teammate's reroll cannot change your
@@ -267,7 +281,7 @@ int fight(
 
 void Garrison::resolve()
 {
-    const auto& wave = Waves.at(m_round - 1);
+    const auto wave = currentWave();
     Report report{
         m_round,
         m_hp,

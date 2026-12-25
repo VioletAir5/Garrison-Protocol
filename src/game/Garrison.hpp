@@ -63,7 +63,7 @@ inline constexpr std::array<Wave, 6> Waves{
      {6, 14, 1, 24},
      {7, 21, 1, 0},
      {8, 28, 1, 0},
-     {9, 36, 2, 70}}};
+     {9, 30, 2, 58}}};
 
 struct LaneReport
 {
@@ -139,6 +139,7 @@ public:
     {
         return m_phase;
     }
+    [[nodiscard]] Wave currentWave() const;
     [[nodiscard]] int round() const
     {
         return m_round;

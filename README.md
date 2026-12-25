@@ -5,6 +5,12 @@
 - [模块职责与状态所有权](docs/modules.md)
 - [演化路径和验收步骤](docs/evolution.md)
 
+## 当前手写入口
+
+- [视图演化记录](docs/view-evolution.md) 包含绑定代次、流序号、快照、缺帧恢复、隐私隔离及每一步的复现实验。
+- [CounterGame 手写起点](docs/counter-practice.md) 包含接口职责、验收顺序和后续接线位置。先改 [CounterGame.cpp](src/game/CounterGame.cpp) 的 `join`。
+- 单独运行 `cmake --build build --target counter_game_test -j 2` 和 `./build/counter_game_test 1`。五个业务入口均留给手写，当前七项练习均未通过。常规 CTest 不包含这组练习，服务不启用 `counter.v1`。
+
 ## 基线
 
 本分支提供本机 HTTP 健康检查和 WebSocket 消息解码、路由、心跳、玩家身份恢复和房间管理。凭证由 Linux / WSL 的 `getrandom` 生成。需要 CMake 3.20+、Boost 头文件、spdlog 开发包（Ubuntu 的 `libspdlog-dev`）、支持 C++20 协程的编译器和 Ninja。
@@ -138,6 +144,7 @@ python3 -m http.server 18765 --bind 127.0.0.1 --directory examples
 打开[房间联调台](http://127.0.0.1:18765/rooms.html)，点击「一键组房」。A 建房，B 加入，C 观战。每个面板有各自的 WebSocket、身份和状态。首次操作结束后，A、B、C 应分别收到 3、2、1 条 `room.state`。
 
 - 在首次发送后 110 秒内点 B 的「重发上条命令」。两条 `room.join` 的 `rid` 不同，`gp.commandId` 相同。收到回执后，三端状态次数应维持 3、2、1。按钮只对已协商且收到回执的写入开放，提前 10 秒关闭以预留传输时间。
+- 在 A 点击「跳过一帧」，随后断开 B 再重连。A 应只发一次 `state.resync` 并重建基线，C 继续原流。独立游标测试可运行 `node tests/view-cursor.test.js`。
 - 断开 B，A 和 C 应看到 B 的席位离线。在 60 秒内点「重连」恢复。刷新整个页面会丢失各端凭证。
 - 点「添加客户端」让 D 创建另一间房。点击任一面板的房码可切换加入目标。让 B 退出原房间再加入 D 的房间，检查 A 和 C 有没有收到其他房间的消息。
 - 消息记录按接收或发送时间倒序显示，保留最近 300 条。可筛选客户端并展开 JSON，恢复凭证已隐藏。

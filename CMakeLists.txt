@@ -70,6 +70,14 @@ target_link_libraries(demo PRIVATE Boost::headers Threads::Threads)
 
 include(CTest)
 if(BUILD_TESTING)
+    # Handwritten rules. Run this exercise explicitly until implemented.
+    add_executable(counter_game_test EXCLUDE_FROM_ALL
+        src/game/CounterGame.cpp
+        tests/CounterGameTest.cpp
+    )
+    target_compile_features(counter_game_test PRIVATE cxx_std_20)
+    target_include_directories(counter_game_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
     add_executable(view_test tests/ViewTest.cpp)
     target_link_libraries(view_test PRIVATE garrison_router garrison_net Threads::Threads)
     add_test(NAME view COMMAND view_test)

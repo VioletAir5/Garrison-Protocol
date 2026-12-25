@@ -48,7 +48,8 @@ SessionManager::Player SessionManager::resume(
     const std::string& token,
     const Connection& connection,
     TimePoint now,
-    bool noReplace
+    bool noReplace,
+    Capabilities caps
 )
 {
     auto player = findByToken(token);
@@ -56,7 +57,7 @@ SessionManager::Player SessionManager::resume(
         (noReplace && player->connection()))
         return {};
 
-    (void)player->bind(connection);
+    (void)player->bind(connection, caps);
     return player;
 }
 

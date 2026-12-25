@@ -29,7 +29,8 @@ public:
         const std::string& token,
         const Connection& connection,
         TimePoint now,
-        bool noReplace = false
+        bool noReplace = false,
+        Capabilities caps = {}
     );
 
     // 同时清理两张索引，返回移除的会话数。

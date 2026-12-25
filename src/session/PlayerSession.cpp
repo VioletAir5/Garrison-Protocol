@@ -14,13 +14,43 @@ PlayerSession::PlayerSession(
 {
 }
 
-PlayerSession::Epoch PlayerSession::bind(const Connection& connection)
+PlayerSession::Epoch
+PlayerSession::bind(const Connection& connection, Capabilities caps)
 {
     if (!connection)
         throw std::invalid_argument("cannot bind a null connection");
+    m_stream.reset();
+    m_caps = caps;
     m_connection = connection;
     m_disconnectedAt.reset();
     return ++m_epoch;
+}
+
+ViewStream*
+PlayerSession::beginViewStream(const std::string& roomId, Epoch epoch)
+{
+    if (!isCurrent(epoch) || !m_caps.view)
+        return nullptr;
+    // The serial is not reset by rebind or leave. The prefix keeps
+    // two different players' first streams distinct.
+    auto id = "s" + m_playerId + "-" +
+              std::to_string(++m_streamSerial);
+    return &m_stream.emplace(roomId, std::move(id), epoch);
+}
+
+ViewStream*
+PlayerSession::viewStream(const std::string& roomId, Epoch epoch)
+{
+    if (!isCurrent(epoch) || !m_stream ||
+        !m_stream->matches(roomId, epoch))
+        return nullptr;
+    return &*m_stream;
+}
+
+void PlayerSession::endViewStream(Epoch epoch)
+{
+    if (epoch == m_epoch)
+        m_stream.reset();
 }
 
 bool PlayerSession::isCurrent(Epoch epoch) const
@@ -34,6 +64,8 @@ bool PlayerSession::disconnect(Epoch epoch, TimePoint now)
     if (epoch == 0 || epoch != m_epoch || m_disconnectedAt)
         return false;
 
+    m_stream.reset();
+    m_caps = {};
     m_connection.reset();
     m_disconnectedAt = now;
     return true;

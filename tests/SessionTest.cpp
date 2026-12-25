@@ -197,6 +197,63 @@ struct Fixture
         );
     }
 
+    void streams()
+    {
+        auto a = socket();
+        auto b = socket();
+        const auto legacy = player.bind(a);
+        check(!player.beginViewStream("r1", legacy), "legacy stream");
+
+        const session::Capabilities caps{.view = true};
+        const auto first = player.bind(a, caps);
+        auto* stream = player.beginViewStream("r1", first);
+        check(stream && stream->nextSeq() == 1, "initial seq");
+        const auto original = stream->id();
+        check(!player.viewStream("r2", first), "wrong room");
+        stream->commit(1);
+        bool rejected = false;
+        try
+        {
+            stream->commit(1);
+        }
+        catch (const std::logic_error&)
+        {
+            rejected = true;
+        }
+        check(rejected && stream->nextSeq() == 2, "duplicate commit");
+        stream = player.beginViewStream("r1", first);
+        check(
+            stream && stream->nextSeq() == 1 &&
+                stream->id() != original,
+            "resync kept the stream"
+        );
+        const auto refresh = stream->id();
+
+        const auto second = player.bind(b, caps);
+        check(
+            !player.viewStream("r1", second) &&
+                !player.beginViewStream("r1", first),
+            "takeover reused stream"
+        );
+        stream = player.beginViewStream("r1", second);
+        check(stream && stream->id() != refresh, "reused stream id");
+        player.endViewStream(first);
+        check(
+            !player.disconnect(first, now) &&
+                player.viewStream("r1", second) == stream,
+            "stale cleanup"
+        );
+        player.endViewStream(second);
+        check(!player.viewStream("r1", second), "leave kept stream");
+        check(
+            player.beginViewStream("r2", second) &&
+                player.disconnect(second, now) &&
+                !player.viewStream("r2", second) &&
+                !player.capabilities().view,
+            "offline stream"
+        );
+    }
+
     void receipts()
     {
         int runs = 0;
@@ -300,7 +357,8 @@ int main(int argc, char** argv)
         {"5", "indexes", &Fixture::indexes},
         {"6", "resume", &Fixture::resume},
         {"7", "cleanupExpired", &Fixture::cleanup},
-        {"8", "receipts", &Fixture::receipts}};
+        {"8", "receipts", &Fixture::receipts},
+        {"9", "streams", &Fixture::streams}};
     bool matched = false;
     for (const auto& step : steps)
     {
@@ -323,7 +381,7 @@ int main(int argc, char** argv)
     }
     if (!matched)
     {
-        std::cerr << "Usage: session_test [1-8]\n";
+        std::cerr << "Usage: session_test [1-9]\n";
         return 2;
     }
 }

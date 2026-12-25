@@ -1,12 +1,13 @@
 #pragma once
 
-#include "session/CommandReceipts.hpp"
-
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+
+#include "session/CommandReceipts.hpp"
+#include "session/ViewStream.hpp"
 
 class WebSocketSession;
 
@@ -60,7 +61,20 @@ public:
     }
 
     // 由连接所有者保存返回值，后续操作和关闭回调都携带它。
-    [[nodiscard]] Epoch bind(const Connection& connection);
+    [[nodiscard]] Epoch
+    bind(const Connection& connection, Capabilities caps = {});
+    [[nodiscard]] Capabilities capabilities() const
+    {
+        return m_caps;
+    }
+
+    // Synchronous borrows only. A bind, leave or resync replaces the
+    // stream.
+    [[nodiscard]] ViewStream*
+    beginViewStream(const std::string& roomId, Epoch epoch);
+    [[nodiscard]] ViewStream*
+    viewStream(const std::string& roomId, Epoch epoch);
+    void endViewStream(Epoch epoch);
     [[nodiscard]] bool isCurrent(Epoch epoch) const;
     [[nodiscard]] bool disconnect(Epoch epoch, TimePoint now);
     [[nodiscard]] bool expired(TimePoint now) const;
@@ -71,6 +85,9 @@ private:
     std::string m_token;
     std::weak_ptr<WebSocketSession> m_connection;
     CommandReceipts m_receipts;
+    Capabilities m_caps;
+    std::optional<ViewStream> m_stream;
+    std::uint64_t m_streamSerial = 0;
     Epoch m_epoch{0};
     std::optional<TimePoint> m_disconnectedAt;
 };

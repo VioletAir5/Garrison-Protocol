@@ -50,6 +50,11 @@
   .seat b { color:var(--ink); overflow-wrap:anywhere; flex:1; font-size:14px }
   .seat + .seat { border-top:1px dashed var(--line) }
   .empty { text-align:center; color:var(--muted) }
+  .cursor { display:flex; align-items:center; flex-wrap:wrap; gap:8px; background:#edf4f6; border-radius:6px; padding:6px 9px; margin-top:10px; color:#28586b; font-size:12px }
+  .cursor[hidden] { display:none }
+  .cursor strong { font:600 13px var(--mono) }
+  .cursor .link { margin-left:auto; font-size:12px }
+  .cursor[data-paused=true] { color:#923c1e; background:#fff1df }
   .actions { display:flex; gap:8px; margin-top:16px }
   .actions button { flex:1; padding-inline:6px }
   .bottom { margin-top:10px; display:flex; align-items:center; gap:6px; flex-wrap:wrap }
@@ -132,6 +137,10 @@
       <span class="count"></span>
     </div>
     <div class="seats"></div>
+    <div class="cursor" hidden>
+      <strong></strong><span></span>
+      <button class="link skip" title="仅测试本客户端。下一条普通更新会被忽略，再来一条时触发自动刷新。">跳过一帧</button>
+    </div>
     <div class="actions"></div>
     <div class="bottom">
       <p class="message" role="status"></p>
@@ -139,6 +148,7 @@
     </div>
   </article>
 </template>
+<script src="view-cursor.js"></script>
 <script>
 'use strict';
 const $ = selector => document.querySelector(selector);
@@ -160,11 +170,13 @@ function record(id, direction, frame) {
   const info = frame.t === 'room.state'
     ? [frame.code, ...frame.seats.map(s => s ? s.name + (s.connected ? '' : ' (离线)') : '空席'), '观众 ' + frame.spectatorCount].join(' · ')
     : [frame.rid != null ? 'rid=' + frame.rid : '', frame.name, frame.code, frame.msg].filter(Boolean).join('  ');
+  const stamp = frame.gp && frame.gp.stream
+    ? ' · seq ' + frame.gp.seq + (frame.gp.snapshotEnd ? ' · 快照结束' : '') : '';
   const summary = document.createElement('summary');
   const tone = frame.t === 'error' ? 'bad' : direction === '↑' ? 'tx' : 'rx';
   for (const [tag, text, cls] of [
     ['time', new Date().toTimeString().slice(0,8), ''],
-    ['b', id + ' ' + direction, tone], ['strong', frame.t, tone], ['span', info, 'detail']
+    ['b', id + ' ' + direction, tone], ['strong', frame.t, tone], ['span', info + stamp, 'detail']
   ]) {
     const el = document.createElement(tag);
     el.textContent = text;
@@ -195,6 +207,9 @@ class Client {
     this.name = name;
     this.rid = 0;
     this.states = 0;
+    this.cursor = new ViewCursor();
+    this.recoveries = 0;
+    this.skip = false;
     this.node = $('#client').content.firstElementChild.cloneNode(true);
     this.get = sel => this.node.querySelector(sel);
     this.get('h2').textContent = name;
@@ -203,6 +218,11 @@ class Client {
     this.node.style.setProperty('--tone',tone);
     this.node.style.setProperty('--tint',tint);
     this.get('.toggle').onclick = () => this.ws ? this.ws.close() : this.connect();
+    this.get('.skip').onclick = () => {
+      this.skip = !this.skip;
+      this.note(this.skip ? '本端将忽略下次更新，再下一帧触发补同步' : '已取消跳帧');
+      this.draw();
+    };
     this.get('.retry').onclick = () => {
       if (!this.canRetry()) return this.note('重试窗口已结束，请刷新状态',true);
       const {t,fields} = this.last;
@@ -229,8 +249,11 @@ class Client {
     const ws = this.ws = new WebSocket(endpoint);
     this.note('正在建立连接…');
     ws.onopen = () => {
-      const fields = {name:this.name, gp:{caps:["cmd.v1"]}};
-      if (this.token) fields.token = this.token;
+      const fields = {name:this.name, gp:{caps:["cmd.v1","view.v1"]}};
+      if (this.token) {
+        fields.token = this.token;
+        if (this.views && this.roomId) fields.gp.roomId = this.roomId;
+      }
       this.request('hello', fields).catch(error => {
         if (error.rejected) {
           this.token = null;
@@ -244,6 +267,7 @@ class Client {
     ws.onclose = () => {
       this.ready = false;
       this.ws = null;
+      this.skip = this.needSync = false;
       if (this.pending) this.pending.reject(new Error('连接已断开'));
       this.pending = null;
       this.note(this.failure || (this.token ? '已断开，保留最后收到的状态' : '无法连接，请检查本地 room_service'), true);
@@ -278,17 +302,52 @@ class Client {
     });
   }
 
+  recover() {
+    if (!this.needSync || !this.ready || this.pending) return;
+    this.needSync = false;
+    this.recoveries++;
+    this.request('state.resync').catch(e => this.note(e.message,true));
+  }
+
   receive(frame) {
     record(this.id,'↓',frame);
     const p = this.pending;
-    if (frame.t === 'room.state') {
-      this.room = frame;
-      this.states++;
-      this.note('收到 room.state · 累计 ' + this.states + ' 次');
-      if (p && p.acked) {
-        if (p.t === 'room.create') code.value = frame.code;
+    if (frame.t === 'room.state' || (this.views && frame.gp && frame.gp.stream)) {
+      let snapshot = true;
+      if (this.views) {
+        if (this.skip && frame.gp && !frame.gp.snapshotEnd && !this.cursor.awaiting && !this.cursor.draft) {
+          this.skip = false;
+          this.note('已跳过一帧，等待下一条更新',true);
+          return this.draw();
+        }
+        const action = this.cursor.accept(frame);
+        if (action === 'ignore') return;
+        if (action === 'collect') return this.draw();
+        if (action === 'resync') {
+          this.note('发现序号缺口，正在请求快照',true);
+          this.needSync = true;
+          if (p && p.acked) {
+            this.pending = null;
+            p.reject(new Error('快照不完整'));
+            // Do not keep requesting a broken baseline.
+            if (p.t === 'state.resync') return this.ws.close();
+          }
+          this.recover();
+          return this.draw();
+        }
+        snapshot = action === 'snapshot';
+        this.roomId = this.cursor.active.roomId;
+        this.room = this.cursor.active.room;
+      } else this.room = frame;
+
+      if (snapshot || frame.t === 'room.state') {
+        this.states++;
+        this.note('收到 room.state · 累计 ' + this.states + ' 次');
+      }
+      if (snapshot && p && p.acked) {
+        if (p.t === 'room.create') code.value = this.room.code;
         this.pending = null;
-        p.resolve(frame);
+        p.resolve(this.room);
       }
     } else if (p && frame.rid === p.rid) {
       // Only offer the manual demo retry after a confirmed receipt.
@@ -311,6 +370,9 @@ class Client {
           this.last = null;
           this.roomId = null;
         }
+        this.views = frame.gp.caps.includes('view.v1');
+        this.cursor = new ViewCursor();
+        if (this.views && frame.resumed) this.cursor.expectSnapshot(this.roomId);
         this.token = frame.token;
         this.player = frame.playerId;
         this.room = null;
@@ -324,6 +386,8 @@ class Client {
           this.pending = null;
           p.resolve(frame);
         } else if (p.t === 'room.leave') {
+          this.cursor = new ViewCursor();
+          this.skip = this.needSync = false;
           this.roomId = null;
           this.room = null;
           this.note('已退出房间');
@@ -331,10 +395,13 @@ class Client {
           p.resolve(frame);
         } else {
           if (frame.gp) this.roomId = frame.gp.roomId;
+          this.needSync = false;
+          if (this.views) this.cursor.expectSnapshot(this.roomId);
           p.acked = true;
         }
       }
     }
+    this.recover();
     render();
   }
 
@@ -349,6 +416,19 @@ class Client {
     const retry = this.get('.retry');
     retry.hidden = !this.canRetry();
     retry.disabled = running || !this.ready || !!this.pending;
+    const meter = this.get('.cursor');
+    const active = this.cursor.active;
+    meter.hidden = !this.views || !room || !active;
+    if (!meter.hidden) {
+      const paused = this.cursor.gap || this.cursor.awaiting || !!this.cursor.draft;
+      meter.dataset.paused = String(paused || !this.ready);
+      meter.title = active.roomId + ' / ' + active.stream;
+      this.get('.cursor strong').textContent = '流 ' + active.stream.split('-').pop() + ' · seq ' + active.seq;
+      this.get('.cursor span').textContent = !this.ready ? '上次状态' : paused ? '等待快照' :
+        this.recoveries ? '补同步 ' + this.recoveries + ' 次' : active.seq === 1 ? '快照完成' : '已同步';
+      this.get('.skip').disabled = !this.ready || paused || !!this.pending || running;
+      this.get('.skip').textContent = this.skip ? '取消跳帧' : '跳过一帧';
+    }
     const source = this.get('.source');
     source.hidden = !room;
     source.disabled = running;

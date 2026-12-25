@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>烽桥守夜 · 卫戍协议</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#09151d;--panel:#10232d;--line:#29414a;--sea:#69ebcc;--dim:#9fb8bf;--gold:#ffcc72}
+body{margin:0;background:radial-gradient(ellipse at 60% 0,#183542,transparent 65%),var(--bg);color:#eef8f7;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;min-height:100vh}
+main{width:min(1080px,94%);margin:auto;padding:20px 0 50px}
+header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.end{margin-left:auto}
+header{padding:6px 0 18px;border-bottom:1px solid var(--line)}
+header strong{font-size:19px;letter-spacing:3px}
+svg{vertical-align:middle}small,.muted{color:var(--dim);font-size:13px}
+em{font-style:normal;color:var(--sea)}
+h1,h2,p{margin:0}h1{font-size:clamp(36px,5vw,64px);letter-spacing:.08em;margin:5px 0}h2{font-size:17px;letter-spacing:1px}
+button,input,select{font:inherit;color:inherit;padding:9px 14px;background:#162e39;border:1px solid #34515e;border-radius:8px;min-width:0}
+button{cursor:pointer;font-weight:600;transition:.14s}
+button:hover:enabled,button.selected{border-color:var(--sea);background:#18443f}
+button:disabled{cursor:default;opacity:.6}
+.primary{background:var(--sea);color:#082824;border-color:transparent}
+.primary:hover:enabled{background:#a1ffe7}
+#lobby{max-width:780px;margin:clamp(30px,8vh,90px) auto}
+.banner{position:relative;overflow:hidden;background:#143440;border-radius:16px 16px 0 0;padding:48px 6% 35px;isolation:isolate}
+.banner svg{position:absolute;height:100%;right:0;bottom:0;z-index:-1}
+.banner p{color:#c4dce1;max-width:350px}
+.box{border:1px solid var(--line);background:var(--panel);padding:18px;border-radius:13px}
+#gate{border-radius:0 0 16px 16px;padding:26px 6%}
+#gate label{display:grid;gap:6px;flex:1 1 120px}
+#gate .row{align-items:end}
+#gate .row+.row{margin-top:18px;border-top:1px solid var(--line);padding-top:18px}
+#note{margin:14px auto;color:var(--gold);text-align:center}
+#note:empty{margin:0}
+#top{margin:20px 0 12px}
+#code{letter-spacing:2px;font-size:19px;color:var(--sea)}
+.layout{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(265px,1fr);gap:14px;align-items:start}
+aside,article{display:grid;gap:14px;min-width:0}
+#stats{display:flex;flex-wrap:wrap;align-items:center;gap:14px;background:linear-gradient(110deg,#183642,#10232d);margin-bottom:14px}
+#stats b{font-size:22px}
+#stats span{padding-right:18px;border-right:1px solid #36525b}
+#enemy{flex:1 1 215px;color:#cadadd}
+#outcome{color:var(--gold);font-size:20px}
+.grid{display:grid;gap:8px;margin:12px 0;grid-template-columns:repeat(4,minmax(0,1fr))}
+#offers{grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:0}
+#lane{grid-template-columns:repeat(5,minmax(0,1fr))}
+.tile{display:grid;justify-items:center;align-content:center;gap:4px;min-height:104px;padding:8px 2px;font-size:14px}
+.tile:disabled{opacity:.83}
+.tile small{font-weight:400;font-size:12px}
+.tile.empty{border-style:dashed;background:#0b1d26;color:var(--dim)}
+.tile.relay{border-color:#bb9959;background:#352e22}
+.tile.selected{outline:2px solid var(--sea)}
+.gold{color:var(--gold)}
+#hint{margin-top:10px;color:var(--dim);font-size:13px}
+#members>div,#reports>div{border-top:1px solid var(--line);padding-top:10px;margin-top:10px;overflow-wrap:anywhere}
+#ready{width:100%;margin-top:14px}
+[hidden]{display:none!important}
+@media(max-width:780px){.layout{grid-template-columns:1fr}aside{grid-row:1}#archive{grid-row:3}.box{padding:12px}.grid{gap:5px}.tile{font-size:13px}.row{gap:7px}button{padding:8px 10px}.banner svg{opacity:.35}#stats{gap:9px}header small{display:none}#gate .row:first-child button{width:100%}#gate .row:last-child label{flex-basis:100%}#offers small{font-size:11px}#reports{max-height:130px;overflow:auto}}
+</style>
+<main>
+<header>
+<svg width="32" height="34" viewBox="0 0 32 34" fill="none" stroke="#69ebcc" stroke-width="2.4"><path d="M3 5v17l13 9 13-9V5l-7 4-6-6-6 6zM9 22h14M12 22l2-9h4l2 9"/></svg>
+<strong>卫戍协议</strong><small>GARRISON PROTOCOL</small>
+<em class="end" id="status">未连接</em><button id="retry" hidden>恢复连接</button>
+</header>
+<p id="note" role="status"></p>
+<section id="lobby">
+<div class="banner">
+<svg viewBox="0 0 565 260" aria-hidden="true">
+<defs><linearGradient id="beam"><stop stop-color="#ffdfa0" stop-opacity="0"/><stop offset="1" stop-color="#ffdfa0" stop-opacity=".6"/></linearGradient></defs>
+<circle cx="430" cy="121" r="86" fill="#efbe78"/>
+<path fill="#285160" d="M85 211L213 128 276 174 326 116 437 187 514 118 565 142V260H85"/>
+<path fill="#193846" d="M105 228L210 168 354 198 489 133 565 186V260H105"/>
+<path fill="#0a1d29" d="M50 260L220 215 274 213 298 167 411 166 428 210 516 201 545 162 565 158V260"/>
+<path fill="#081821" d="M321 169L333 72H380L392 169ZM324 73H390V65L356 43 324 65Z"/>
+<path fill="#ffdc88" d="M337 77H376V91H337ZM347 115H354V131H347ZM364 142H371V158H364Z"/>
+<path fill="url(#beam)" d="M337 77L54 10V144L337 91Z"/>
+<path fill="none" stroke="#091924" stroke-width="5" d="M379 177H565M418 171Q477 209 544 164M448 178V215M507 178V215"/>
+<path fill="none" stroke="#59acb0" opacity=".45" d="M197 233h134m-92 9h143m95-15h83m-129 17h70"/>
+</svg>
+<em>协作守城　/　1 – 4 人</em>
+<h1>烽桥守夜</h1>
+<p>六波来袭，共守一座桥。部署你的防线，留一门炮为全队拦截漏敌。</p>
+</div>
+<div class="box" id="gate">
+<div class="row">
+<label>呼号<input id="name" maxlength="12" value="守桥人"></label>
+<label>防线数量<select id="size"><option value="1">单人</option><option value="2">双人</option><option value="3">三人</option><option value="4">四人</option></select></label>
+<button class="primary" id="create">创建房间</button>
+</div>
+<div class="row"><label>已有房间码<input id="joinCode" maxlength="12" placeholder="输入队友的房间码"></label>
+<button id="join">加入防守</button><button id="watch">只读观战</button></div>
+</div>
+</section>
+<section id="game" hidden>
+<div class="row" id="top"><span>房间 <b id="code"></b></span><small id="who"></small>
+<button class="end" id="sync">同步状态</button><button id="leave">离房</button></div>
+<div id="stats" class="box"><span>波次 <b id="wave"></b></span><span>桥防 <b id="hp"></b></span><div id="enemy"></div><strong id="outcome"></strong></div>
+<div class="layout">
+<article id="own">
+<div class="box">
+<div class="row"><h2>补给站</h2><b class="gold" id="gold"></b><button class="end" id="freeze"></button><button id="reroll">刷新 · 1</button></div>
+<div id="offers" class="grid"></div>
+</div>
+<div class="box">
+<div class="row"><h2>个人防线</h2><small>入口 → 出口</small><small class="end gold">全队联防</small></div>
+<div class="grid" id="lane"></div>
+<div class="row"><h2>备战区</h2><small>此处不参战</small><button class="end" id="sell">出售选中</button></div>
+<div class="grid" id="bench"></div>
+<p id="hint"></p>
+</div>
+</article>
+<aside>
+<div class="box"><div class="row"><h2>守桥小队</h2><small class="end" id="viewers"></small></div>
+<div id="members"></div><button class="primary" id="ready"></button></div>
+<div class="box" id="archive"><h2>分路战报</h2><div id="reports"></div></div>
+</aside>
+</div>
+</section>
+</main>
+<script src="view-cursor.js"></script>
+<script src="garrison.js"></script>
+</html>

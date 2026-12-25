@@ -5,6 +5,14 @@
 - [模块职责与状态所有权](docs/modules.md)
 - [演化路径和验收步骤](docs/evolution.md)
 
+## 可玩模式 · 烽桥守夜
+
+[玩法、协议、断点路径与回归实验](docs/garrison.md) · [浏览器页面](examples/garrison.html) · [C++ 战斗规则](src/game/Garrison.cpp)
+
+按下方基线构建并启动服务。在项目根目录另开终端执行 `python3 -m http.server 18765 --bind 127.0.0.1 --directory examples`，打开[本地演示](http://127.0.0.1:18765/garrison.html)。默认连接 8080，也可用 [8081 演示入口](http://127.0.0.1:18765/garrison.html?port=8081) 连接以 `GARRISON_PORT=8081` 启动的服务。
+
+选择单人直接开始，或开 2–4 人房并分享房间码。购买武器后点击备战区和目标阵位，全员准备后由服务端结算分路战斗和联防。观众只看公开信息。原有 `coop` 联调房与计数器练习保留。
+
 ## 当前手写入口
 
 - [视图演化记录](docs/view-evolution.md) 包含绑定代次、流序号、快照、缺帧恢复、隐私隔离及每一步的复现实验。
@@ -46,7 +54,7 @@ cmake --build build
 
 ### 两个客户端联调
 
-运行 `./build/room_service` 默认每间房有两个参战席位。四人测试用 `GARRISON_ROOM_CAPACITY=4 ./build/room_service`。容量由服务端设置，支持 2 和 4。观众不占席位。
+运行 `./build/room_service` 时，旧版 `coop` 联调房默认有两个参战席位。四人测试用 `GARRISON_ROOM_CAPACITY=4 ./build/room_service`。容量由服务端设置，支持 2 和 4。观众不占席位。
 
 连接 A 依次发送两条消息，等待 `welcome` 后再建房。
 
@@ -120,7 +128,8 @@ room.on("join", available(handlers.joinRoom));
 | hello | makeHelloHandler | 新建或恢复玩家身份 |
 | room.create、room.join、room.spectate、room.leave | createRoom、joinRoom、spectate、leaveRoom | 已绑定身份 |
 | state.resync | resync | 已绑定身份 |
-| g.ready、gp.counter.inc | ready、increment | 已绑定身份，已协商 cmd.v1、view.v1 和 counter.v1 |
+| g.order、g.ready | 卫戍整备和准备 | 已绑定身份，协商 cmd.v1、view.v1、garrison.v1，具有参战席位 |
+| gp.counter.inc | 计数器练习 | 预留 counter.v1，当前未启用 |
 | gp.chat.send | sendChat | 已绑定身份，已协商 cmd.v1、view.v1 和 chat.v1 |
 
 `RouteHandlers` 用于接入业务函数。`src/app/RoomRoutes.cpp` 使用已确认的身份调用房间模块。处理函数通过 `ctx.reply()` 设置唯一回执，`ctx.push()` 追加不带 rid 的状态帧。路由返回有序帧列表，由当前连接的发送队列依次写出。
@@ -155,4 +164,4 @@ python3 -m http.server 18765 --bind 127.0.0.1 --directory examples
 
 已验证 HTTP 路由、WebSocket 握手、文本与分片、双连接有序心跳回复、长连接配额回收、正常关闭与意外断开、断开后重新建立连接。单条最多 16 KiB，超限关闭码为 1009，二进制关闭码为 1003。
 
-当前只有一个线程执行 `io.run()`。独立的 [Room 模块](docs/room-practice.md) 已通过建房、加入、观战、补位、跨房间互斥和空房回收测试。WebSocket 已接入建房、加入、观战、退出、房间状态查询和重连恢复。已验证[房间状态广播](docs/broadcast-practice.md)、跨房间隔离、同名玩家隔离、断线恢复、在线接管保护和旧连接迟到关闭。已验证房间命令去重、冲突拒绝和重连后重试。已验证同房混合协议、个人视图序号和快照交接。聊天、游戏回合和多线程执行尚未实现。
+当前只有一个线程执行 `io.run()`。独立的 [Room 模块](docs/room-practice.md) 已通过建房、加入、观战、补位、跨房间互斥和空房回收测试。WebSocket 已接入建房、加入、观战、退出、房间状态查询和重连恢复。已验证[房间状态广播](docs/broadcast-practice.md)、跨房间隔离、同名玩家隔离、断线恢复、在线接管保护和旧连接迟到关闭。已验证房间命令去重、冲突拒绝和重连后重试。已验证同房混合协议、个人视图序号和快照交接。新增 `garrison` 模式已验证六波战斗、联防、观战、重连和多人准备，详见[游戏验收](docs/garrison.md)。聊天和多线程执行尚未实现。

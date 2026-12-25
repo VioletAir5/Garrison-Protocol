@@ -107,9 +107,36 @@ makeRouter(const RouteHandlers& handlers, bool logMessages)
     room.on("leave", available(handlers.leaveRoom));
     room.on("spectate", available(handlers.spectate));
 
+    auth.on(
+        "g.order",
+        [order = available(handlers.order)](MessageContext& ctx)
+        {
+            if (!ctx.session().capabilities().garrison)
+                return ctx.abortWithError(
+                    "BAD_MSG",
+                    "garrison.v1 required"
+                );
+            order(ctx);
+        }
+    );
+    auth.on(
+        "g.ready",
+        [ready = available(handlers.ready),
+         order = available(handlers.order)](MessageContext& ctx)
+        {
+            const auto caps = ctx.session().capabilities();
+            if (caps.garrison)
+                return order(ctx);
+            if (!caps.commands || !caps.view || !caps.counter)
+                return ctx.abortWithError(
+                    "BAD_MSG",
+                    "counter.v1 required"
+                );
+            ready(ctx);
+        }
+    );
     auto counter = auth.group("");
     counter.use(requireCounter);
-    counter.on("g.ready", available(handlers.ready));
     counter.on("gp.counter.inc", available(handlers.increment));
 
     auto chat = auth.group("gp.chat");

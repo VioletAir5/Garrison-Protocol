@@ -122,7 +122,8 @@ bool decodeHello(const Json& input, const Json& gp, Json& fields)
             if (!cap.is_string())
                 return false;
             if (cap != "cmd.v1" && cap != "view.v1" &&
-                cap != "counter.v1" && cap != "chat.v1")
+                cap != "counter.v1" && cap != "chat.v1" &&
+                cap != "garrison.v1")
                 continue;
             if (std::find(known.begin(), known.end(), cap) ==
                 known.end())
@@ -143,13 +144,23 @@ bool decodeCommand(
     const auto& type = msg.type;
     auto& fields = msg.fields;
     const bool gameplay = type == "g.ready" ||
-                          type == "gp.counter.inc";
+                          type == "gp.counter.inc" ||
+                          type == "g.order";
     const bool chat = type == "gp.chat.send";
     const bool inRoom = gameplay || chat || type == "room.leave";
 
     if (type == "room.create")
     {
-        if (field(input, "mode") != "coop")
+        const auto& mode = field(input, "mode");
+        if (mode == "garrison")
+        {
+            const auto& size = field(input, "players");
+            if (!size.is_number_unsigned() || size.get<std::uint64_t>() < 1 ||
+                size.get<std::uint64_t>() > 4)
+                return false;
+            fields["players"] = size;
+        }
+        else if (mode != "coop")
             return false;
         for (auto key :
              {"difficulty",
@@ -160,7 +171,7 @@ bool decodeCommand(
               "soloUnlimited"})
             if (input.contains(key))
                 return false;
-        fields["mode"] = "coop";
+        fields["mode"] = mode;
     }
     else if (type == "room.join" || type == "room.spectate")
     {
@@ -178,6 +189,33 @@ bool decodeCommand(
                 return false;
         }
         fields["code"] = std::move(normalized);
+    }
+    else if (type == "g.order")
+    {
+        const auto& op = field(input, "op");
+        auto index = [&](const char* key, std::uint64_t limit)
+        {
+            const auto& value = field(input, key);
+            if (!value.is_number_unsigned() || value.get<std::uint64_t>() >= limit)
+                return false;
+            fields[key] = value;
+            return true;
+        };
+        if (op == "buy" || op == "sell" || op == "move")
+        {
+            if (!index("from", op == "buy" ? 3 : 9) ||
+                (op == "move" && !index("to", 9)))
+                return false;
+        }
+        else if (op == "freeze")
+        {
+            if (!field(input, "value").is_boolean())
+                return false;
+            fields["value"] = input.at("value");
+        }
+        else if (op != "reroll")
+            return false;
+        fields["op"] = op;
     }
     else if (type == "g.ready")
     {

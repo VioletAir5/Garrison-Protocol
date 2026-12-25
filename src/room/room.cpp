@@ -39,6 +39,11 @@ RoomResult Room::join(const PlayerId& playerId, JoinAs as)
         return RoomResult::RoomFull;
 
     m_members.try_emplace(playerId, playerId, Participant{*seat});
+    if (m_game && !m_game->join(*seat))
+    {
+        m_members.erase(playerId);
+        return RoomResult::MatchClosed;
+    }
     m_taken[*seat] = true;
     return RoomResult::Ok;
 }
@@ -50,8 +55,26 @@ RoomResult Room::leave(const PlayerId& playerId)
         return RoomResult::NotInRoom;
 
     if (const auto* player = it->second.participant())
+    {
+        if (m_game)
+            m_game->leave(player->seat);
         m_taken[player->seat] = false;
+    }
     m_members.erase(it);
     return RoomResult::Ok;
+}
+game::Outcome Room::play(const PlayerId& id, const game::Order& order)
+{
+    const auto* member = findMember(id);
+    if (!m_game || !member || !member->participant())
+        return game::Outcome::BadSeat;
+    return m_game->apply(member->participant()->seat, order);
+}
+
+void Room::presence(const PlayerId& id, bool connected)
+{
+    const auto* member = findMember(id);
+    if (m_game && member && member->participant())
+        m_game->presence(member->participant()->seat, connected);
 }
 } // namespace room

@@ -58,6 +58,8 @@ add_library(garrison_router STATIC
     src/app/RoomRoutes.cpp
     src/app/RoomState.cpp
     src/app/ViewBuilder.cpp
+    src/app/GarrisonViews.cpp
+    src/app/GarrisonOrders.cpp
     src/app/RoomBroadcaster.cpp
 )
 target_link_libraries(garrison_router PUBLIC garrison_protocol garrison_session garrison_room PRIVATE spdlog::spdlog)

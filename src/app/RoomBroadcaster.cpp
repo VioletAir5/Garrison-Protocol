@@ -2,6 +2,7 @@
 
 #include <utility>
 
+#include "app/GarrisonViews.hpp"
 #include "app/RoomState.hpp"
 
 namespace app
@@ -30,7 +31,8 @@ RoomBroadcaster::recipients(
 }
 
 BroadcastResult RoomBroadcaster::publish(
-    const room::Room& room, const room::PlayerId& exclude
+    const room::Room& room, const room::PlayerId& exclude,
+    Audience audience
 ) const
 {
     BroadcastResult result;
@@ -59,8 +61,29 @@ BroadcastResult RoomBroadcaster::publish(
             continue;
         }
 
-        deliver(target, id, {body}, result);
+        ViewFrames frames{body};
+        if (room.match())
+            for (auto& frame :
+                 garrisonViews(room, player, audience))
+                frames.push_back(std::move(frame));
+        deliver(target, id, std::move(frames), result);
     }
+    return result;
+}
+
+BroadcastResult RoomBroadcaster::publishTeam(
+    const room::Room& room, const room::PlayerId& exclude
+) const
+{
+    BroadcastResult result;
+    const auto id = instanceId(room);
+    for (const auto& target : recipients(room, exclude))
+        deliver(
+            target,
+            id,
+            garrisonViews(room, *target.player, Audience::Both),
+            result
+        );
     return result;
 }
 

@@ -3,6 +3,8 @@
 #include <unordered_set>
 #include <utility>
 
+#include "app/GarrisonOrders.hpp"
+#include "app/GarrisonViews.hpp"
 #include "app/RoomBroadcaster.hpp"
 #include "app/RoomState.hpp"
 #include "app/Routes.hpp"
@@ -23,6 +25,8 @@ Receipt failure(RoomResult result)
     {
     case RoomResult::AlreadyInRoom:
         return {"ALREADY_IN_ROOM", "already in a room"};
+    case RoomResult::MatchClosed:
+        return {"MATCH_CLOSED", "match has started"};
     case RoomResult::RoomFull:
         return {"ROOM_FULL", "room full"};
     case RoomResult::RoomNotFound:
@@ -115,7 +119,10 @@ void RoomRoutes::presenceChanged(const std::string& id) const
 void RoomRoutes::disconnect(SessionContext& context) const
 {
     if (context.disconnect())
+    {
+        m_rooms.presence(context.playerId, false);
         presenceChanged(context.playerId);
+    }
 }
 
 void RoomRoutes::cleanupExpired(session::PlayerSession::TimePoint now
@@ -138,7 +145,7 @@ void RoomRoutes::cleanupExpired(session::PlayerSession::TimePoint now
     for (auto roomId : changed)
     {
         if (const auto* room = m_rooms.findRoom(roomId))
-            (void)m_broadcaster.publish(*room);
+            (void)m_broadcaster.publish(*room, {}, Audience::Both);
     }
 }
 
@@ -165,6 +172,7 @@ RouteHandlers RoomRoutes::handlers(std::size_t capacity) const
         const auto& id = ctx.session().playerId;
         if (const auto* room = m_rooms.findByPlayer(id))
         {
+            m_rooms.presence(id, true);
             pushRoomSnapshot(ctx, *room, m_sessions);
             if (wasOffline)
                 presenceChanged(id);
@@ -187,9 +195,15 @@ RouteHandlers RoomRoutes::handlers(std::size_t capacity) const
     handlers.createRoom = roomWrite(
         [*this, capacity, sync](MessageContext& ctx)
         {
+            const auto& fields = ctx.message().fields;
+            const bool game = fields.at("mode") == "garrison";
+            if (game && !ctx.session().capabilities().garrison)
+                return Receipt{"BAD_MSG", "garrison.v1 required"};
             const auto result = m_rooms.createRoom(
                 ctx.session().playerId,
-                capacity
+                game ? fields.at("players").get<std::size_t>()
+                     : capacity,
+                game ? room::Mode::Garrison : room::Mode::Coop
             );
             if (result != RoomResult::Ok)
                 return failure(result);
@@ -205,6 +219,10 @@ RouteHandlers RoomRoutes::handlers(std::size_t capacity) const
                 const auto& fields = ctx.message().fields;
                 const auto& code = fields.at("code")
                                        .get_ref<const std::string&>();
+                const auto* target = m_rooms.findByCode(code);
+                if (target && target->match() &&
+                    !ctx.session().capabilities().garrison)
+                    return Receipt{"BAD_MSG", "garrison.v1 required"};
                 const auto result = m_rooms.joinRoom(
                     ctx.session().playerId,
                     code,
@@ -236,9 +254,15 @@ RouteHandlers RoomRoutes::handlers(std::size_t capacity) const
             if (auto player = ctx.session().player.lock())
                 player->endViewStream(ctx.session().epoch);
             if (const auto* remaining = m_rooms.findRoom(roomId))
-                (void)m_broadcaster.publish(*remaining);
+                (void)m_broadcaster.publish(
+                    *remaining, {}, Audience::Both
+                );
             return {};
         }
+    );
+    handlers.order = roomWrite(
+        [*this](MessageContext& ctx)
+        { return playOrder(ctx, m_rooms, m_broadcaster); }
     );
     return handlers;
 }

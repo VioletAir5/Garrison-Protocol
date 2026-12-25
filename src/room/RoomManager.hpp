@@ -20,8 +20,14 @@ public:
     // Inputs are server-confirmed player IDs and normalized room
     // codes. After a successful create, findByPlayer(creator) gives
     // the new room.
-    [[nodiscard]] RoomResult
-    createRoom(const PlayerId& creator, std::size_t capacity = 2);
+    [[nodiscard]] RoomResult createRoom(
+        const PlayerId& creator,
+        std::size_t capacity = 2,
+        Mode mode = Mode::Coop
+    );
+    [[nodiscard]] game::Outcome
+    play(const PlayerId& id, const game::Order& order);
+    void presence(const PlayerId& id, bool connected);
     [[nodiscard]] RoomResult joinRoom(
         const PlayerId& playerId, const RoomCode& code, JoinAs as
     );

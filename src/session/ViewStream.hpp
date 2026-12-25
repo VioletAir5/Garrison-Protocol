@@ -13,6 +13,7 @@ struct Capabilities
     bool view = false;
     bool counter = false;
     bool chat = false;
+    bool garrison = false;
 };
 
 class ViewStream

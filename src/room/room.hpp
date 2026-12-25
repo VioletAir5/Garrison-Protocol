@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "game/Garrison.hpp"
 #include "room/RoomMember.hpp"
 
 namespace room
@@ -15,11 +16,18 @@ namespace room
 using RoomID = std::uint32_t;
 using RoomCode = std::string;
 
+enum class Mode
+{
+    Coop,
+    Garrison
+};
+
 enum class RoomResult
 {
     Ok,
     AlreadyInRoom,
     RoomFull,
+    MatchClosed,
     NotInRoom,
     RoomNotFound,
     NoFreeCode,
@@ -30,12 +38,28 @@ enum class RoomResult
 class Room
 {
 public:
-    Room(RoomID roomID, RoomCode code, std::size_t capacity = 2)
+    Room(
+        RoomID roomID,
+        RoomCode code,
+        std::size_t capacity = 2,
+        Mode mode = Mode::Coop
+    )
         : m_roomID(roomID)
         , m_code(std::move(code))
         , m_taken(capacity, false)
     {
+        if (mode == Mode::Garrison)
+            m_game.emplace(roomID, capacity);
     }
+
+    [[nodiscard]] const game::Garrison* match() const
+    {
+        return m_game ? &*m_game : nullptr;
+    }
+
+    [[nodiscard]] game::Outcome
+    play(const PlayerId& id, const game::Order& order);
+    void presence(const PlayerId& id, bool connected);
 
     Room(const Room&) = delete;
     Room& operator=(const Room&) = delete;
@@ -87,6 +111,7 @@ public:
 private:
     [[nodiscard]] std::optional<Seat> nextSeat() const;
 
+    std::optional<game::Garrison> m_game;
     RoomID m_roomID;
     RoomCode m_code;
     std::vector<bool> m_taken;

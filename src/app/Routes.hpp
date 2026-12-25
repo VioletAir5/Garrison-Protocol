@@ -35,6 +35,7 @@ struct RouteHandlers
     Handler ready;
     Handler increment;
     Handler sendChat;
+    Handler order;
 };
 
 class RoomBroadcaster;

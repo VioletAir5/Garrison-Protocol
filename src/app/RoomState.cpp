@@ -95,7 +95,7 @@ Json roomState(
     return {
         {"t", "room.state"},
         {"code", room.code()},
-        {"mode", "coop"},
+        {"mode", room.match() ? "garrison" : "coop"},
         {"seats", std::move(seats)},
         {"spectatorCount", spectators}};
 }

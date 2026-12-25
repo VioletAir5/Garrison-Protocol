@@ -51,10 +51,11 @@ std::optional<RoomCode> RoomManager::generateRoomCode() const
     return std::nullopt;
 }
 
-RoomResult
-RoomManager::createRoom(const PlayerId& creator, std::size_t capacity)
+RoomResult RoomManager::createRoom(
+    const PlayerId& creator, std::size_t capacity, Mode mode
+)
 {
-    if (capacity == 0)
+    if (capacity == 0 || (mode == Mode::Garrison && capacity > 4))
         return RoomResult::InvalidCapacity;
     if (m_playerRooms.contains(creator))
         return RoomResult::AlreadyInRoom;
@@ -68,7 +69,13 @@ RoomManager::createRoom(const PlayerId& creator, std::size_t capacity)
         return RoomResult::NoFreeCode;
 
     const auto id = m_nextRoomID;
-    auto [it, created] = m_rooms.try_emplace(id, id, *code, capacity);
+    auto [it, created] = m_rooms.try_emplace(
+        id,
+        id,
+        *code,
+        capacity,
+        mode
+    );
     if (!created)
         return RoomResult::NoFreeId;
 
@@ -143,5 +150,20 @@ RoomResult RoomManager::leaveRoom(const PlayerId& playerId)
         m_rooms.erase(id);
     }
     return RoomResult::Ok;
+}
+game::Outcome
+RoomManager::play(const PlayerId& id, const game::Order& order)
+{
+    const auto it = m_playerRooms.find(id);
+    if (it == m_playerRooms.end())
+        return game::Outcome::BadSeat;
+    return m_rooms.at(it->second).play(id, order);
+}
+
+void RoomManager::presence(const PlayerId& id, bool connected)
+{
+    if (const auto it = m_playerRooms.find(id);
+        it != m_playerRooms.end())
+        m_rooms.at(it->second).presence(id, connected);
 }
 } // namespace room

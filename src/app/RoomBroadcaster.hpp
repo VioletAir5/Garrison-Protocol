@@ -6,7 +6,7 @@
 #include <utility>
 #include <vector>
 
-#include "app/ViewBuilder.hpp"
+#include "app/GarrisonViews.hpp"
 #include "room/room.hpp"
 #include "session/SessionManager.hpp"
 
@@ -50,7 +50,12 @@ public:
     ) const;
 
     [[nodiscard]] BroadcastResult publish(
-        const room::Room& room, const room::PlayerId& exclude = {}
+        const room::Room& room, const room::PlayerId& exclude = {},
+        Audience audience = Audience::Public
+    ) const;
+
+    [[nodiscard]] BroadcastResult publishTeam(
+        const room::Room& room, const room::PlayerId& exclude
     ) const;
 
     // The game decides the change. The view builder decides

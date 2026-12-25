@@ -84,6 +84,8 @@ Handler makeHelloHandler(
             };
             binding.commands = negotiate("cmd.v1");
             binding.view = negotiate("view.v1");
+            binding.garrison = binding.view && binding.commands &&
+                               negotiate("garrison.v1");
         }
 
         auto connection = ctx.session().connection.lock();
@@ -99,16 +101,21 @@ Handler makeHelloHandler(
         {
             const auto& token = fields.at("token")
                                     .get_ref<const std::string&>();
-            // Verify a supplied instance before replacing a live
+            // Check the target and mode before replacing a live
             // binding.
+            const auto prior = sessions.findByToken(token);
+            const auto* room = prior ? rooms.findByPlayer(
+                                           prior->playerId()
+                                       )
+                                     : nullptr;
+            if (room && room->match() && !binding.garrison)
+                return ctx.abortWithError(
+                    "BAD_MSG",
+                    "garrison.v1 required"
+                );
             if (fields.contains("gp") &&
                 fields.at("gp").contains("roomId"))
             {
-                const auto prior = sessions.findByToken(token);
-                const auto* room = prior ? rooms.findByPlayer(
-                                               prior->playerId()
-                                           )
-                                         : nullptr;
                 if (!binding.view || !room ||
                     fields.at("gp").at("roomId") != instanceId(*room))
                     return ctx.abortWithError(

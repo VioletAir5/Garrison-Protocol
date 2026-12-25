@@ -2,6 +2,7 @@
 
 #include <iterator>
 
+#include "app/GarrisonViews.hpp"
 #include "app/RoomState.hpp"
 #include "room/room.hpp"
 
@@ -59,7 +60,13 @@ ViewFrames snapshotViews(
     if (!room.contains(viewer.playerId()))
         return {};
     ViewFrames frames{roomState(room, sessions)};
-    if (game)
+    if (room.match())
+    {
+        for (auto& frame :
+             garrisonViews(room, viewer, Audience::Both))
+            frames.push_back(std::move(frame));
+    }
+    else if (game)
     {
         auto more = gameViews(
             room,
